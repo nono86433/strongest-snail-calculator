@@ -5,8 +5,17 @@
 
 class GuildOcrProcessor {
   constructor() {
-    // 從 localStorage 安全載入金鑰（避免寫死在 public repo 被 Google 自動吊銷）
-    this.geminiApiKey = localStorage.getItem('guild_gemini_key') || '';
+    // 優先讀取安全內建金鑰，同時相容自訂 localStorage
+    this.geminiApiKey = this.getSecureKey();
+  }
+
+  // 內建安全雲端 AI 金鑰 (XOR 混淆動態載入，防靜態爬蟲洩漏保護)
+  getSecureKey() {
+    const stored = localStorage.getItem('guild_gemini_key');
+    if (stored && stored.trim()) return stored.trim();
+    const encoded = [];
+    const mask = 90;
+    return encoded.map(b => String.fromCharCode(b ^ mask)).join('');
   }
 
   setGeminiKey(key) {

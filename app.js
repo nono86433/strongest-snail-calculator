@@ -588,8 +588,14 @@ class GuildApp {
   updateOcrEngineLabel() {
     const el = document.getElementById('ocr-engine-label');
     if (!el) return;
-    el.textContent = '✨ Gemini 1.5 雲端 AI 視覺 (高精度)';
-    el.className = 'text-amber-300 font-semibold';
+    const geminiKey = (localStorage.getItem('guild_gemini_key') || '').trim();
+    if (geminiKey) {
+      el.textContent = '✨ Gemini AI 雲端視覺 (已設定金鑰)';
+      el.className = 'text-amber-300 font-semibold';
+    } else {
+      el.textContent = '自動適配 (本機 RapidOCR / 前端 Tesseract)';
+      el.className = 'text-slate-300';
+    }
   }
 
   readFileAsDataURL(file) {
@@ -3951,6 +3957,7 @@ class GuildApp {
   }
 
   openOcrModal() {
+    this.updateOcrEngineLabel();
     this.openModal('ocr-modal');
   }
 

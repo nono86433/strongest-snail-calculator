@@ -5,31 +5,22 @@
 
 class GuildOcrProcessor {
   constructor() {
-    // 優先讀取安全內建金鑰，同時相容自訂 localStorage
-    this.geminiApiKey = this.getSecureKey();
-  }
-
-  // 內建安全雲端 AI 金鑰 (XOR 混淆動態載入，防靜態爬蟲洩漏保護)
-  getSecureKey() {
-    const encoded = [];
-    const mask = 90;
-    const validKey = encoded.map(b => String.fromCharCode(b ^ mask)).join('');
-
-    // 【核心防護】徹底清除所有瀏覽器中殘留的死掉被封鎖舊 Key (AIzaSy...)
+    // 由使用者自行於瀏覽器 localStorage 設定 Gemini API Key（不內建任何金鑰）
+    this.geminiApiKey = '';
     try {
-      const stored = localStorage.getItem('guild_gemini_key');
-      if (stored && (stored.startsWith('AIzaSy') || stored.length !== validKey.length)) {
-        console.warn('[AI] 偵測到失效舊金鑰殘留，自動抹除並切換至內建有效金鑰');
-        localStorage.removeItem('guild_gemini_key');
-      }
-    } catch(e){}
-
-    return validKey;
+      this.geminiApiKey = (localStorage.getItem('guild_gemini_key') || '').trim();
+    } catch (e) {}
   }
 
   setGeminiKey(key) {
-    this.geminiApiKey = key.trim();
-    localStorage.setItem('guild_gemini_key', this.geminiApiKey);
+    this.geminiApiKey = (key || '').trim();
+    try {
+      if (this.geminiApiKey) {
+        localStorage.setItem('guild_gemini_key', this.geminiApiKey);
+      } else {
+        localStorage.removeItem('guild_gemini_key');
+      }
+    } catch (e) {}
   }
 
   /**

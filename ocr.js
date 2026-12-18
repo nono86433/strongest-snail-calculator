@@ -8,7 +8,7 @@ const GAME_FONT_TEMPLATES_HEX = {"th":16,"stat":{"0":{"w":9,"h":"000829464b39150
 
 class GuildOcrProcessor {
   constructor() {
-    this.version = 'v3.0';
+    this.version = 'v3.1';
     // 由使用者自行於瀏覽器 localStorage 設定 Gemini API Key（不內建任何金鑰）
     this.geminiApiKey = '';
     try {
@@ -2386,6 +2386,147 @@ class GuildOcrProcessor {
       console.error('[Gemini] JSON 解析失敗:', parseErr, 'rawText:', rawText.slice(0, 300));
       throw parseErr;
     }
+  }
+  /**
+   * 去除所有符號、表情與空白並轉小寫，用於跨符號比對玩家本體名稱（如 "歐洲♨️alu8" -> "歐洲alu8"）
+   */
+  normalizeNameForMatch(name) {
+    if (!name) return '';
+    return String(name)
+      .normalize('NFKC')
+      .toLowerCase()
+      .replace(/[^a-z0-9\u4e00-\u9fa5]/g, '');
+  }
+
+  /**
+   * 計算兩字串之 Levenshtein 編輯距離
+   */
+  levenshteinDistance(a, b) {
+    const m = a.length;
+    const n = b.length;
+    if (m === 0) return n;
+    if (n === 0) return m;
+    const prev = new Int32Array(n + 1);
+    const curr = new Int32Array(n + 1);
+    for (let j = 0; j <= n; j++) prev[j] = j;
+    for (let i = 1; i <= m; i++) {
+      curr[0] = i;
+      const ca = a.charCodeAt(i - 1);
+      for (let j = 1; j <= n; j++) {
+        const cost = ca === b.charCodeAt(j - 1) ? 0 : 1;
+        const del = prev[j] + 1;
+        const ins = curr[j - 1] + 1;
+        const sub = prev[j - 1] + cost;
+        curr[j] = del < ins ? (del < sub ? del : sub) : (ins < sub ? ins : sub);
+      }
+      for (let j = 0; j <= n; j++) prev[j] = curr[j];
+    }
+    return prev[n];
+  }
+
+  /**
+   * 動態比對現有公會名冊（跨符號/表情還原 + 1~2 字 OCR 誤差模糊校正，絕不硬編碼任何名單）
+   * @param {string} ocrName - OCR 辨識出的原始暱稱
+   * @param {Array<{name: string, leadership?: number}>} rosterList - 現有公會名冊（當週與歷史週次）
+   * @param {number} ocrLeadership - OCR 辨識出的領導力（用於同分微調與短名防誤判）
+   * @returns {{ name: string, matched: boolean, reason: string, original: string }}
+   */
+  matchRosterName(ocrName, rosterList, ocrLeadership = 0) {
+    const raw = (ocrName || '').trim();
+    if (!raw || !Array.isArray(rosterList) || rosterList.length === 0) {
+      return { name: raw, matched: false, reason: 'none', original: raw };
+    }
+
+    // 1. 完全一致：直接沿用，無需修正
+    for (const r of rosterList) {
+      if (r && r.name && r.name.trim() === raw) {
+        return { name: r.name.trim(), matched: false, reason: 'exact', original: raw };
+      }
+    }
+
+    const ocrNorm = this.normalizeNameForMatch(raw);
+    if (!ocrNorm) {
+      return { name: raw, matched: false, reason: 'none', original: raw };
+    }
+
+    const leadVal = Number(ocrLeadership) || 0;
+    const leadClose = (rLead) => {
+      const rl = Number(rLead) || 0;
+      if (!leadVal || !rl) return false;
+      return Math.abs(leadVal - rl) <= Math.max(400, rl * 0.14);
+    };
+
+    // 2. 去除符號/表情/大小寫後完全一致（如 "歐洲alu8" -> "歐洲♨️alu8"、"水月羊" -> "★水月羊★"）
+    const normExact = [];
+    for (const r of rosterList) {
+      if (!r || !r.name) continue;
+      const rName = r.name.trim();
+      const rNorm = this.normalizeNameForMatch(rName);
+      if (rNorm && rNorm === ocrNorm) {
+        normExact.push({ name: rName, leadership: Number(r.leadership) || 0 });
+      }
+    }
+    if (normExact.length > 0) {
+      normExact.sort((a, b) => {
+        if (leadVal && a.leadership && b.leadership) {
+          return Math.abs(a.leadership - leadVal) - Math.abs(b.leadership - leadVal);
+        }
+        return b.name.length - a.name.length; // 偏好保留含完整符號之名冊原名
+      });
+      return { name: normExact[0].name, matched: true, reason: 'symbol_norm', original: raw };
+    }
+
+    // 純數字短名（如 978、163）不進行模糊替換，避免不同數字玩家相撞
+    if (/^\d{1,4}$/.test(ocrNorm)) {
+      return { name: raw, matched: false, reason: 'none', original: raw };
+    }
+
+    // 3. 高相似度模糊比對（自動校正 1~2 字 OCR 誤差，如 水月首->水月羊、Winterijj->Winterjj、髒三交->髒三瘋）
+    const cands = [];
+    for (const r of rosterList) {
+      if (!r || !r.name) continue;
+      const rName = r.name.trim();
+      const rNorm = this.normalizeNameForMatch(rName);
+      if (!rNorm || /^\d{1,4}$/.test(rNorm)) continue;
+
+      const maxLen = Math.max(ocrNorm.length, rNorm.length);
+      const minLen = Math.min(ocrNorm.length, rNorm.length);
+      if (maxLen < 2) continue;
+
+      const dist = this.levenshteinDistance(ocrNorm, rNorm);
+      const sim = 1 - dist / maxLen;
+      const isLeadNear = leadClose(r.leadership);
+
+      let eligible = false;
+      if (maxLen >= 5) {
+        // 5 字以上（如 Winterijj vs Winterjj、音不怨汝何以德報 vs 吾不怨汝何以德報、井佑奈襲岸寺生 vs 井佑奈戈岸寺生）
+        eligible = (dist <= 2 && sim >= 0.65);
+      } else if (maxLen >= 3) {
+        // 3~4 字（如 水月首 vs 水月羊、髒三交 vs 髒三瘋）
+        eligible = (dist === 1 && sim >= 0.65);
+      } else if (maxLen === 2 && minLen === 2) {
+        // 2 字中文名（如 隋心 vs 隨心）：須 1 字相同且領導力接近（<=14%），避免誤撞其他 2 字成員
+        const bothCjk = /^[\u4e00-\u9fa5]{2}$/.test(ocrNorm) && /^[\u4e00-\u9fa5]{2}$/.test(rNorm);
+        eligible = bothCjk && dist === 1 && isLeadNear;
+      }
+
+      if (eligible) {
+        const score = sim + (isLeadNear ? 0.05 : 0);
+        cands.push({ name: rName, dist, sim, score, isLeadNear, leadership: Number(r.leadership) || 0 });
+      }
+    }
+
+    if (cands.length === 0) {
+      return { name: raw, matched: false, reason: 'none', original: raw };
+    }
+
+    cands.sort((a, b) => b.score - a.score || a.dist - b.dist);
+    // 若前兩名分數幾乎相同（差距 < 0.03）代表模糊歧義，寧可保留原辨識不硬猜
+    if (cands.length >= 2 && (cands[0].score - cands[1].score) < 0.03) {
+      return { name: raw, matched: false, reason: 'ambiguous', original: raw };
+    }
+
+    return { name: cands[0].name, matched: true, reason: 'fuzzy', original: raw };
   }
 }
 

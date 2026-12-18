@@ -492,6 +492,56 @@ class GuildApp {
   /**
    * 處理圖片上傳（支援單張或多張 File / FileList）
    */
+  /**
+   * 彙整當前週與所有歷史週次的公會成員名冊（供 OCR 動態模糊比對與符號還原使用，最新週優先）
+   */
+  getKnownRosterMembers() {
+    const map = new Map();
+    const pushList = (list) => {
+      if (!Array.isArray(list)) return;
+      for (const item of list) {
+        if (!item || !item.name) continue;
+        const n = String(item.name).trim();
+        if (!n) continue;
+        if (!map.has(n)) {
+          map.set(n, { name: n, leadership: Number(item.leadership) || 0 });
+        }
+      }
+    };
+    pushList(this.members);
+    if (this.weeksData && typeof this.weeksData === 'object') {
+      const weekKeys = Object.keys(this.weeksData)
+        .map(k => Number(k))
+        .filter(n => !isNaN(n))
+        .sort((a, b) => b - a);
+      for (const wk of weekKeys) {
+        pushList(this.weeksData[wk]);
+      }
+    }
+    return Array.from(map.values());
+  }
+
+  /**
+   * 清理 OCR 暱稱並與現有公會名冊進行跨符號/模糊自動對應
+   */
+  applyRosterNameMatch(m, rosterCache = null) {
+    if (!m) return;
+    if (window.guildOcr && typeof window.guildOcr.cleanPlayerName === 'function') {
+      m.name = window.guildOcr.cleanPlayerName(m.name || '');
+    }
+    if (m.name && window.guildOcr && typeof window.guildOcr.matchRosterName === 'function') {
+      const roster = rosterCache || this.getKnownRosterMembers();
+      if (roster.length > 0) {
+        const matched = window.guildOcr.matchRosterName(m.name, roster, m.leadership);
+        if (matched && matched.matched && matched.name && matched.name !== m.name) {
+          m._rawOcrName = m.name;
+          m._matchedByRoster = matched.reason || 'fuzzy';
+          m.name = matched.name;
+        }
+      }
+    }
+  }
+
   async handleImageUpload(files) {
     if (!files) return;
     const fileList = files instanceof FileList || Array.isArray(files) ? Array.from(files) : [files];
@@ -509,6 +559,7 @@ class GuildApp {
     this.pendingOcrResults = [];
     this.activePendingIndex = 0;
     let successCount = 0;
+    const knownRoster = this.getKnownRosterMembers();
 
     for (let i = 0; i < fileList.length; i++) {
       const file = fileList[i];
@@ -529,14 +580,16 @@ class GuildApp {
 
         if (res && res.success && res.members && res.members.length > 0) {
           for (let m of res.members) {
-            if (window.guildOcr && typeof window.guildOcr.cleanPlayerName === 'function') {
-              m.name = window.guildOcr.cleanPlayerName(m.name || '');
-            }
+            this.applyRosterNameMatch(m, knownRoster);
             const calculated = this.calculateMetrics(m);
             calculated.imageUrl = res.imageUrl || ''; // 伺服器持久化路徑 (/uploads/...)
             calculated.sourceImage = base64; // 暫存 Base64 供當前視窗即時檢視
             calculated.fileName = res.fileName || file.name;
             calculated._ocrMode = res.mode || 'UNKNOWN'; // 記錄辨識引擎
+            if (m._matchedByRoster) {
+              calculated._matchedByRoster = m._matchedByRoster;
+              calculated._rawOcrName = m._rawOcrName;
+            }
             this.pendingOcrResults.push(calculated);
             successCount++;
           }
@@ -720,10 +773,16 @@ class GuildApp {
       });
 
       if (res && res.success && res.members && res.members.length > 0) {
+        const knownRoster = this.getKnownRosterMembers();
         this.pendingOcrResults = res.members.map(m => {
+          this.applyRosterNameMatch(m, knownRoster);
           const item = this.calculateMetrics(m);
           item.sourceImage = base64Image;
           item.fileName = '截圖辨識';
+          if (m._matchedByRoster) {
+            item._matchedByRoster = m._matchedByRoster;
+            item._rawOcrName = m._rawOcrName;
+          }
           return item;
         });
         this.activePendingIndex = 0;
@@ -805,6 +864,7 @@ class GuildApp {
         <td class="p-2">
           <input type="text" class="w-28 border rounded px-2 py-1 font-medium focus:border-cyan-400 focus:outline-none ${nameClass}" 
             value="${this.escapeHtml(m.name || '')}" placeholder="待填暱稱" onclick="event.stopPropagation()" onchange="app.updatePendingMember(${idx}, 'name', this.value)">
+          ${m._matchedByRoster ? `<div class="text-[10px] text-emerald-400/90 mt-0.5 truncate max-w-[7rem]" title="已自動對應公會名冊（原辨識：${this.escapeHtml(m._rawOcrName || '')}）">✨ 名冊對應</div>` : ''}
         </td>
         <td class="p-2">
           <input type="number" class="w-20 border rounded px-2 py-1 text-right focus:border-cyan-400 focus:outline-none ${leadClass}" 

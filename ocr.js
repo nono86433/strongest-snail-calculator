@@ -8,7 +8,7 @@ const GAME_FONT_TEMPLATES_HEX = {"th":16,"stat":{"0":{"w":9,"h":"000829464b39150
 
 class GuildOcrProcessor {
   constructor() {
-    this.version = 'v2.8';
+    this.version = 'v2.9';
     // 由使用者自行於瀏覽器 localStorage 設定 Gemini API Key（不內建任何金鑰）
     this.geminiApiKey = '';
     try {
@@ -425,18 +425,20 @@ class GuildOcrProcessor {
         nccTable[ch] = arrSc;
       }
 
-      // 7 狀態文法自動機：XXXM / XX.XM / XXM / X.XM
+      // 9 狀態文法自動機：支援 XXXM / XX.XM / XXM / X.XM / X.XXM（如 9.71M、9.37M）
       const transitions = [
         ['1','2','3','4','5','6','7','8','9'].map(c => [c, 1]),
-        [...'0123456789'.split('').map(c => [c, 2]), ['.', 4], ['M', 6]],
-        [...'0123456789'.split('').map(c => [c, 3]), ['.', 4], ['M', 6]],
-        [['M', 6]],
+        [...'0123456789'.split('').map(c => [c, 2]), ['.', 4], ['M', 8]],
+        [...'0123456789'.split('').map(c => [c, 3]), ['.', 6], ['M', 8]],
+        [['M', 8]],
         '0123456789'.split('').map(c => [c, 5]),
-        [['M', 6]],
+        [...'0123456789'.split('').map(c => [c, 7]), ['M', 8]],
+        '0123456789'.split('').map(c => [c, 7]),
+        [['M', 8]],
         []
       ];
 
-      const numStates = 7;
+      const numStates = 9;
       const dpScore = new Float32Array((SW + 1) * numStates);
       dpScore.fill(NEG_INF);
       const dpPrevX = new Int16Array((SW + 1) * numStates);
@@ -504,11 +506,11 @@ class GuildOcrProcessor {
         }
       }
 
-      const endIdx = SW * numStates + 6;
+      const endIdx = SW * numStates + 8;
       if (dpScore[endIdx] <= NEG_INF / 2) return empty;
 
       const seq = [];
-      let cx = SW, cst = 6;
+      let cx = SW, cst = 8;
       while (cx > 0) {
         const idx = cx * numStates + cst;
         const ch = dpCh[idx];
@@ -526,7 +528,7 @@ class GuildOcrProcessor {
       const minSc = Math.min(...nonDot.map(o => o.sc));
       const avgSc = nonDot.reduce((a, b) => a + b.sc, 0) / nonDot.length;
 
-      const m = txt.match(/^(\d{1,3}(?:\.\d)?)M$/);
+      const m = txt.match(/^(\d{1,3}(?:\.\d{1,2})?)M$/);
       if (m && minSc >= 0.60 && avgSc >= 0.72) {
         const v = parseFloat(m[1]);
         if (v >= 1.0 && v <= 999.0) {
@@ -839,6 +841,72 @@ class GuildOcrProcessor {
     if (!ys.length) return null;
     const medianY = ys[Math.floor(ys.length / 2)];
     return { barY: medianY, score: bestScore };
+  }
+
+  /**
+   * 動態精準偵測四圍屬性白字列 Y 座標（同時完美支援 1 顆圓鈕版 dy≈0.148*fw 與 2 顆圓鈕版 dy≈0.161*fw 及各種手機/平板比例）
+   */
+  detectStatRowY(data, w, h, frameX, frameW, barY) {
+    const y1 = Math.max(0, Math.floor(barY - frameW * 0.185));
+    const y2 = Math.min(h, Math.ceil(barY - frameW * 0.125));
+    const spanY = y2 - y1;
+    if (spanY <= 10) return barY - 0.161 * frameW;
+
+    const slotsX = [[0.195, 0.295], [0.395, 0.495], [0.580, 0.680], [0.760, 0.855]];
+    const rowScores = new Float32Array(spanY);
+
+    for (const [rx1, rx2] of slotsX) {
+      const x1 = Math.max(0, Math.floor(frameX + frameW * rx1));
+      const x2 = Math.min(w, Math.ceil(frameX + frameW * rx2));
+      const sw = x2 - x1;
+      if (sw <= 4) continue;
+
+      const lums = [];
+      for (let y = y1; y < y2; y += 2) {
+        for (let x = x1; x < x2; x += 2) {
+          const i = (y * w + x) * 4;
+          lums.push(0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]);
+        }
+      }
+      lums.sort((a, b) => a - b);
+      const bg = lums.length ? lums[Math.floor(lums.length * 0.40)] : 145;
+      const lumThresh = bg + 28;
+
+      for (let y = y1; y < y2; y++) {
+        let cnt = 0;
+        const rowOff = y * w;
+        for (let x = x1; x < x2; x++) {
+          const i = (rowOff + x) * 4;
+          const r = data[i], g = data[i + 1], b = data[i + 2];
+          const mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
+          const mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
+          if ((mx - mn) < 48 && (0.299 * r + 0.587 * g + 0.114 * b) > lumThresh) {
+            cnt++;
+          }
+        }
+        // 排除實心水平框線（佔滿超過 55% 欄位寬度）
+        if (cnt <= sw * 0.55) {
+          rowScores[y - y1] += Math.min(cnt, sw * 0.35);
+        }
+      }
+    }
+
+    const win = Math.max(5, Math.round(frameW * 0.024));
+    if (win >= spanY) return barY - 0.161 * frameW;
+
+    let bestSum = 0;
+    let bestI = -1;
+    let curSum = 0;
+    for (let i = 0; i < spanY; i++) {
+      curSum += rowScores[i];
+      if (i >= win) curSum -= rowScores[i - win];
+      if (i >= win - 1 && curSum > bestSum) {
+        bestSum = curSum;
+        bestI = i - win + 1;
+      }
+    }
+    if (bestI < 0 || bestSum < 15) return barY - 0.161 * frameW;
+    return y1 + bestI + win / 2.0;
   }
 
   /**
@@ -1217,6 +1285,43 @@ class GuildOcrProcessor {
         }
       }
 
+      // 剔除左右兩端孤立小雜訊（如貼在頂框的金屬鉚釘被誤讀成「一 - 你好厲害」）
+      const colDark = new Uint16Array(outW);
+      for (let x = 0; x < outW; x++) {
+        let c = 0;
+        for (let y = 0; y < outH; y++) {
+          if (finalGray[y * outW + x] < 200) c++;
+        }
+        colDark[x] = c;
+      }
+      const xIslands = [];
+      let xi = 0;
+      while (xi < outW) {
+        if (colDark[xi] === 0) { xi++; continue; }
+        let xe = xi;
+        let mass = 0;
+        while (xe < outW && colDark[xe] > 0) { mass += colDark[xe]; xe++; }
+        xIslands.push({ x1: xi, x2: xe - 1, w: xe - xi, mass });
+        xi = xe;
+      }
+      if (xIslands.length >= 2) {
+        const totalMass = xIslands.reduce((s, o) => s + o.mass, 0);
+        // 清理左側孤立小點（與後續群組間距 > 0.65*outH 且面積小於總量 12%）
+        while (xIslands.length >= 2 && (xIslands[1].x1 - xIslands[0].x2) > outH * 0.65 && xIslands[0].mass < totalMass * 0.12) {
+          const bad = xIslands.shift();
+          for (let y = 0; y < outH; y++) {
+            for (let x = bad.x1; x <= bad.x2; x++) finalGray[y * outW + x] = 255;
+          }
+        }
+        // 清理右側孤立小點
+        while (xIslands.length >= 2 && (xIslands[xIslands.length - 1].x1 - xIslands[xIslands.length - 2].x2) > outH * 0.65 && xIslands[xIslands.length - 1].mass < totalMass * 0.12) {
+          const bad = xIslands.pop();
+          for (let y = 0; y < outH; y++) {
+            for (let x = bad.x1; x <= bad.x2; x++) finalGray[y * outW + x] = 255;
+          }
+        }
+      }
+
       const tmp = document.createElement('canvas');
       tmp.width = outW;
       tmp.height = outH;
@@ -1430,17 +1535,17 @@ class GuildOcrProcessor {
       let leadership = 0;
 
       if (barInfo) {
-        leadY = barInfo.barY - 0.044 * frameW;
-        statY = barInfo.barY - 0.161 * frameW;
+        leadY = barInfo.barY - 0.042 * frameW;
+        statY = this.detectStatRowY(fullData, w, h, frameX, frameW, barInfo.barY);
       }
 
       // Step 1: 辨識領導力（優先使用遊戲原生字型 12x16 精準字模，毫秒級 0 誤讀；未命中才降級 Tesseract）
       progressCallback(48, '🔢 解析領導力數值...');
       if (leadY !== null) {
         const lx = frameX + frameW * 0.075;
-        const ly = leadY - frameW * 0.023;
+        const ly = leadY - frameW * 0.025;
         const lw = frameW * 0.200;
-        const lh = frameW * 0.040;
+        const lh = frameW * 0.046;
         leadership = this.recognizeLeadershipGameFont(img, lx, ly, lw, lh);
         if (!leadership) {
           const leadImg = this.enhanceWhiteOnPanelCrop(
@@ -1499,15 +1604,15 @@ class GuildOcrProcessor {
       // Step 2: 分欄精準辨識四圍屬性（優先使用 7 狀態遊戲字型 Viterbi DP 字模，未命中如 K 單位再降級等比例 Tesseract）
       progressCallback(62, '⚔️ 精準提取血量、攻擊、防禦、追擊...');
       const statSlots = [
-        { key: 'hp', x1: 0.192, x2: 0.322 },
-        { key: 'atk', x1: 0.392, x2: 0.512 },
-        { key: 'def', x1: 0.578, x2: 0.697 },
-        { key: 'pursuit', x1: 0.758, x2: 0.868 }
+        { key: 'hp', x1: 0.190, x2: 0.322 },
+        { key: 'atk', x1: 0.390, x2: 0.512 },
+        { key: 'def', x1: 0.576, x2: 0.698 },
+        { key: 'pursuit', x1: 0.755, x2: 0.870 }
       ];
       const stats = { hp: 0, atk: 0, def: 0, pursuit: 0 };
       const statMeta = {};
-      const cropY = statY - frameW * 0.027;
-      const cropH = frameW * 0.048;
+      const cropY = statY - frameW * 0.026;
+      const cropH = frameW * 0.050;
 
       for (const slot of statSlots) {
         const sx = frameX + frameW * slot.x1;

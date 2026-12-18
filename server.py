@@ -275,6 +275,15 @@ def analyze_image_dynamic(img):
     except Exception:
         pass
 
+    # 3. 先定位屬性橫列 Y 座標，供後續暱稱過濾排除四圍數值（防止 14411 / 107V 被誤判為玩家名稱）
+    is_bottom_bar = (w / h) > 1.2
+    hp, atk, df, pursuit = 0, 0, 0, 0
+    stat_row_y = 0
+    if not is_bottom_bar:
+        stat_candidates = [it for it in items if re.search(r'\d+(?:\.\d+)?\s*[MmKk]', it['text']) and it['cy'] > h * 0.50]
+        if stat_candidates:
+            stat_row_y = sum(it['cy'] for it in stat_candidates) / len(stat_candidates)
+
     name = ''
     name_item = None
     if (w / h) < 1.35:
@@ -297,64 +306,74 @@ def analyze_image_dynamic(img):
             r'追加', r'覆蓋', r'覆盖', r'戰力', r'战力',
             r'生命', r'血量', r'攻擊', r'防御', r'防禦', r'追擊'
         ]
-        name_candidates = []
-        for it in all_name_items:
-            # 限制玩家名稱僅在中央棋盤格區域搜尋 (Y: 25% ~ 85%)，徹底排除頂部求助聊天氣泡/敵軍面板與底部數值列
-            if it['cy'] < h * 0.25 or it['cy'] > h * 0.85:
-                continue
 
-            t = it['text'].strip()
-            # 排除黑名單系統詞、敵軍稱號、聊天求助與戰鬥結果詞
-            if any(re.search(pat, t) for pat in system_noise_patterns):
-                continue
-            # 排除帶有屬性單位 (M, K) 或斜線數值
-            if re.search(r'[0-9.]+\s*[MmKk]', t) or '/' in t or '\\' in t:
-                continue
-            # 清理開頭的符號 (例如 +978 -> 978, #阿偉 -> 阿偉)
-            cleaned = re.sub(r'^[+＋\-_#@\s]+', '', t)
-            cleaned = re.sub(r'[^\w\u4e00-\u9fa5]', '', cleaned)
-            if len(cleaned) < 2:
-                continue
-            # 再次過濾清理後的字串
-            if any(re.search(pat, cleaned) for pat in system_noise_patterns):
-                continue
-            # 純數字暱稱 (如 978, 12742) 至少需 3 位數，且需具備字體大小，排除兵種格角標與關卡層數小數字
-            if cleaned.isdigit():
-                if len(cleaned) < 3:
+        def collect_name_candidates(y_min_ratio, y_max_ratio, require_cjk_or_alpha=False):
+            cands = []
+            for it in all_name_items:
+                if it['cy'] < h * y_min_ratio or it['cy'] > h * y_max_ratio:
                     continue
-                if it['h'] < 20 and it['w'] < 28:
+                # 排除位於四圍屬性橫列或領導力列上的文字（避免把 14411、107V、328273 當成暱稱）
+                if stat_row_y > 0 and abs(it['cy'] - stat_row_y) <= h * 0.04:
                     continue
-            # 特殊字體筆劃黏合校正
-            if cleaned in ['無哈密瓜', '無散哈密瓜', '無颜哈密瓜', '無散哈蜜瓜', '無顏哈蜜瓜', '無敵哈蜜瓜']:
-                cleaned = '無敵哈密瓜'
-            if cleaned in ['李老閣', '李老板', '李老閤', '李老闌']:
-                cleaned = '李老闆'
-            if cleaned in ['四崴', '四岁', '四歲']:
-                cleaned = '四歲'
-                
-            bw = it['w']
-            bh = it['h']
-            # 計算動態醒目度：字體面積與高度加權，優先選擇公會長與玩家標註的醒目文字
-            prominence = (bw * bh) * (bh ** 0.5)
-            # 若為特大字體 (高度 > 35px)，給予額外權重
-            if bh >= 35:
-                prominence *= 1.5
-            name_candidates.append({
-                'name': cleaned,
-                'item': it,
-                'prominence': prominence,
-                'score': it['score']
-            })
-            
+                if lead_item and abs(it['cy'] - lead_item['cy']) <= h * 0.035:
+                    continue
+
+                t = it['text'].strip()
+                if any(re.search(pat, t) for pat in system_noise_patterns):
+                    continue
+                # 排除帶有屬性單位 (M, K, V, W) 或斜線數值
+                if re.search(r'[0-9.]+\s*[MmKkVvWw]', t) or '/' in t or '\\' in t:
+                    continue
+                # 排除包含領導力數值的字串（如 328273）
+                if leadership and str(leadership) in t:
+                    continue
+
+                cleaned = re.sub(r'^[+＋\-_#@\s]+', '', t)
+                cleaned = re.sub(r'[^\w\u4e00-\u9fa5]', '', cleaned)
+                if len(cleaned) < 2:
+                    continue
+                if any(re.search(pat, cleaned) for pat in system_noise_patterns):
+                    continue
+                if require_cjk_or_alpha and not re.search(r'[\u4e00-\u9fa5a-zA-Z]', cleaned):
+                    continue
+                if cleaned.isdigit():
+                    if len(cleaned) < 3:
+                        continue
+                    if it['h'] < 20 and it['w'] < 28:
+                        continue
+                # 特殊字體筆劃黏合校正
+                if cleaned in ['無哈密瓜', '無散哈密瓜', '無颜哈密瓜', '無散哈蜜瓜', '無顏哈蜜瓜', '無敵哈蜜瓜']:
+                    cleaned = '無敵哈密瓜'
+                if cleaned in ['李老閣', '李老板', '李老閤', '李老闌']:
+                    cleaned = '李老闆'
+                if cleaned in ['四崴', '四岁', '四歲']:
+                    cleaned = '四歲'
+
+                bw = it['w']
+                bh = it['h']
+                prominence = (bw * bh) * (bh ** 0.5)
+                if bh >= 35:
+                    prominence *= 1.5
+                cands.append({
+                    'name': cleaned,
+                    'item': it,
+                    'prominence': prominence,
+                    'score': it['score']
+                })
+            return cands
+
+        # 主區域：棋盤與上方標註區 (21% ~ 85%，涵蓋命不語等位於電視下方之標註)
+        name_candidates = collect_name_candidates(0.21, 0.85, require_cjk_or_alpha=False)
+        # 備用區域：底部大字貼紙 (如「泥馬」貼在 80% ~ 96%)
+        if not name_candidates:
+            name_candidates = collect_name_candidates(0.80, 0.96, require_cjk_or_alpha=True)
+
         if name_candidates:
             name_candidates.sort(key=lambda x: x['prominence'], reverse=True)
             name = name_candidates[0]['name']
             name_item = name_candidates[0]['item']
 
-    # 3. 屬性定位區間與四圍抓取（生命、攻擊、防禦、追擊）
-    is_bottom_bar = (w / h) > 1.2
-    hp, atk, df, pursuit = 0, 0, 0, 0
-
+    # 3. 四圍數值萃取（生命、攻擊、防禦、追擊）
     if is_bottom_bar:
         # 底欄截圖模式
         for it in items:
@@ -370,12 +389,6 @@ def analyze_image_dynamic(img):
                 elif 0.55 <= x_p < 0.76 and df == 0: df = val
                 elif x_p >= 0.76 and pursuit == 0: pursuit = val
     else:
-        # 直立全螢幕戰報：先從畫面下半部鎖定專屬四圍屬性行 (帶有 M 的數值)
-        stat_candidates = [it for it in items if re.search(r'\d+(?:\.\d+)?\s*[MmKk]', it['text']) and it['cy'] > h * 0.65]
-        stat_row_y = 0
-        if stat_candidates:
-            stat_row_y = sum(it['cy'] for it in stat_candidates) / len(stat_candidates)
-
         if stat_row_y > 0:
             for it in items:
                 # 嚴格限制在四圍屬性橫條的高度區間內 (防止向上讀取到兵種格子的小數字)

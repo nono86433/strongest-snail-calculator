@@ -558,7 +558,7 @@ class GuildApp {
       const isOnlineStatic = window.location.hostname.includes('github.io');
       let tip = '未能從上傳的圖片中解析出成員數據，請確認截圖是否清晰完整。';
       if (isOnlineStatic) {
-        tip += '\n\n💡 操作建議：\n1. 【推薦】若在電腦使用，可執行資料夾內的 start.bat 並在瀏覽器開啟 http://localhost:8000，立即享有本機 RapidOCR 極速神經網路引擎 100% 辨識率！\n2. 【跨平台】若在手機、平板或純網頁使用，可點擊「設定 Gemini AI 雲端金鑰」，輸入免費的 Google Gemini API Key，即可享有全自動 AI 視覺高精度解析！\n3. 請確認截圖為遊戲內清晰之兵種演練上陣介面或公會戰四圍面板。';
+        tip += '\n\n💡 操作建議：\n1. 請確認截圖為遊戲內清晰之「兵種演練上陣介面」或公會戰四圍底欄。\n2. 若在電腦本地使用，亦可執行資料夾內的 start.bat 並開啟 http://localhost:8000 使用本機 RapidOCR 引擎。';
       }
       alert(tip);
       this.closeModal('ocr-modal');
@@ -590,10 +590,10 @@ class GuildApp {
     if (!el) return;
     const geminiKey = (localStorage.getItem('guild_gemini_key') || '').trim();
     if (geminiKey) {
-      el.textContent = '✨ Gemini AI 雲端視覺 (已設定金鑰)';
+      el.textContent = '✨ Gemini AI 雲端視覺 (高精度)';
       el.className = 'text-amber-300 font-semibold';
     } else {
-      el.textContent = '自動適配 (本機 RapidOCR / 前端 Tesseract)';
+      el.textContent = '自動適配 (本機 RapidOCR / 前端智慧 OCR)';
       el.className = 'text-slate-300';
     }
   }

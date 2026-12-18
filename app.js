@@ -862,9 +862,11 @@ class GuildApp {
           ${isSuspect ? '<span title="此列有未能確定而留空的欄位，請對照左側截圖補填" class="inline-block w-1.5 h-1.5 rounded-full bg-amber-400 ml-0.5"></span>' : ''}
         </td>
         <td class="p-2">
-          <input type="text" class="w-28 border rounded px-2 py-1 font-medium focus:border-cyan-400 focus:outline-none ${nameClass}" 
-            value="${this.escapeHtml(m.name || '')}" placeholder="待填暱稱" onclick="event.stopPropagation()" onchange="app.updatePendingMember(${idx}, 'name', this.value)">
-          ${m._matchedByRoster ? `<div class="text-[10px] text-emerald-400/90 mt-0.5 truncate max-w-[7rem]" title="已自動對應公會名冊（原辨識：${this.escapeHtml(m._rawOcrName || '')}）">✨ 名冊對應</div>` : ''}
+          <div class="relative inline-block w-28">
+            <input type="text" class="w-full border rounded px-2 py-1 font-medium focus:border-cyan-400 focus:outline-none ${m._matchedByRoster ? 'pr-6 border-emerald-600/80 bg-slate-900 text-white' : nameClass}" 
+              value="${this.escapeHtml(m.name || '')}" placeholder="待填暱稱" ${m._matchedByRoster ? `title="已自動對應公會名冊（原辨識：${this.escapeHtml(m._rawOcrName || '')}）"` : ''} onclick="event.stopPropagation()" onchange="app.updatePendingMember(${idx}, 'name', this.value)">
+            ${m._matchedByRoster ? `<span class="absolute right-1.5 top-1/2 -translate-y-1/2 text-[11px] text-emerald-400 pointer-events-none" title="已自動對應公會名冊（原辨識：${this.escapeHtml(m._rawOcrName || '')}）">✨</span>` : ''}
+          </div>
         </td>
         <td class="p-2">
           <input type="number" class="w-20 border rounded px-2 py-1 text-right focus:border-cyan-400 focus:outline-none ${leadClass}" 

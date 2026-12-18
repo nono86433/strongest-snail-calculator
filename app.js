@@ -610,6 +610,10 @@ class GuildApp {
       el.textContent = '自動適配 (本機 RapidOCR / 前端智慧 OCR)';
       el.className = 'text-slate-300';
     }
+    const verEl = document.getElementById('ocr-version-badge');
+    if (verEl && window.guildOcr && window.guildOcr.version) {
+      verEl.textContent = `OCR ${window.guildOcr.version}`;
+    }
   }
 
   readFileAsDataURL(file) {

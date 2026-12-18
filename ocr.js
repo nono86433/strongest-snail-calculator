@@ -8,6 +8,7 @@ const GAME_FONT_TEMPLATES_HEX = {"th":16,"stat":{"0":{"w":9,"h":"000829464b39150
 
 class GuildOcrProcessor {
   constructor() {
+    this.version = 'v2.8';
     // 由使用者自行於瀏覽器 localStorage 設定 Gemini API Key（不內建任何金鑰）
     this.geminiApiKey = '';
     try {

@@ -8,7 +8,7 @@ const GAME_FONT_TEMPLATES_HEX = {"th":16,"stat":{"0":{"w":9,"h":"000829464b39150
 
 class GuildOcrProcessor {
   constructor() {
-    this.version = 'v2.9';
+    this.version = 'v3.0';
     // 由使用者自行於瀏覽器 localStorage 設定 Gemini API Key（不內建任何金鑰）
     this.geminiApiKey = '';
     try {
@@ -93,7 +93,7 @@ class GuildOcrProcessor {
   /**
    * 擷取白字灰底區域為浮點墨水圖 (0=白底, 1=純黑字墨水)，並自動清除水平/右側面板框線
    */
-  extractRawInkGrid(img, sx, sy, sw, sh, isLeadership = false) {
+  extractRawInkGrid(img, sx, sy, sw, sh, isLeadership = false, contrastOffset = 0) {
     const scale = 3.5;
     const cx1 = Math.max(0, Math.floor(sx));
     const cy1 = Math.max(0, Math.floor(sy));
@@ -126,8 +126,8 @@ class GuildOcrProcessor {
     samples.sort((a, b) => a - b);
     const pct = isLeadership ? 0.50 : 0.40;
     const bgLum = samples.length ? samples[Math.floor(samples.length * pct)] : 145;
-    const low = isLeadership ? Math.max(155, bgLum + 18) : (bgLum + 12);
-    const high = isLeadership ? Math.max(215, low + 45) : Math.max(bgLum + 44, 196);
+    const low = (isLeadership ? Math.max(155, bgLum + 18) : (bgLum + 12)) + contrastOffset;
+    const high = (isLeadership ? Math.max(215, low + 45) : Math.max(bgLum + 44, 196)) + contrastOffset;
     const span = Math.max(10, high - low);
     const maxSat = isLeadership ? 55 : 52;
 
@@ -324,10 +324,10 @@ class GuildOcrProcessor {
   /**
    * 遊戲原生字型 7 狀態文法 Viterbi DP 辨識單格四圍屬性（完美處理黏連 4M/2M/5M、極小點號、弱對比追擊，耗時 < 3ms）
    */
-  recognizeStatGameFont(img, sx, sy, sw, sh) {
+  recognizeStatGameFont(img, sx, sy, sw, sh, contrastOffset = 0) {
     const empty = { value: 0, certain: false, hasUnit: false, confidence: 0 };
     try {
-      const { ink, w: W, h: H } = this.extractRawInkGrid(img, sx, sy, sw, sh, false);
+      const { ink, w: W, h: H } = this.extractRawInkGrid(img, sx, sy, sw, sh, false, contrastOffset);
       const { glyphs, yTop, yBot } = this.segmentCleanGlyphs(ink, W, H, false);
       if (!glyphs.length || yBot <= yTop + 4) return empty;
 
@@ -477,7 +477,7 @@ class GuildOcrProcessor {
             const tw = t.w;
             if (x + tw > SW) continue;
             const sc = nccTable[ch][x];
-            if (sc < (ch === '.' ? 0.48 : 0.54)) continue;
+            if (sc < (ch === '.' ? 0.48 : 0.40)) continue;
 
             const winInk = prefInk[x + tw] - prefInk[x];
             const stepGain = winInk * (sc - 0.35) + (sc - 0.55) * 3.0;
@@ -525,14 +525,33 @@ class GuildOcrProcessor {
       const txt = seq.map(o => o.ch).join('');
       const nonDot = seq.filter(o => o.ch !== '.');
       if (!nonDot.length) return empty;
-      const minSc = Math.min(...nonDot.map(o => o.sc));
+      let minSc = 1.0;
+      let minCh = '';
+      for (const o of nonDot) {
+        if (o.sc < minSc) {
+          minSc = o.sc;
+          minCh = o.ch;
+        }
+      }
       const avgSc = nonDot.reduce((a, b) => a + b.sc, 0) / nonDot.length;
+      const lowChars = nonDot.filter(o => o.sc < 0.60);
+      const otherChars = nonDot.filter(o => o.sc >= 0.60);
+      const otherAvg = otherChars.length ? (otherChars.reduce((a, b) => a + b.sc, 0) / otherChars.length) : 0;
 
       const m = txt.match(/^(\d{1,3}(?:\.\d{1,2})?)M$/);
-      if (m && minSc >= 0.60 && avgSc >= 0.72) {
+      const isStrongMatch = minSc >= 0.58 && avgSc >= 0.72;
+      const isTouchingEdgeMatch = lowChars.length === 1 && minSc >= 0.40 && otherChars.length >= 2 && otherAvg >= 0.78 && avgSc >= 0.70;
+      if (m && (isStrongMatch || isTouchingEdgeMatch)) {
         const v = parseFloat(m[1]);
         if (v >= 1.0 && v <= 999.0) {
-          return { value: Math.round(v * 1000), certain: true, hasUnit: true, confidence: Math.round(avgSc * 100) };
+          return {
+            value: Math.round(v * 1000),
+            certain: true,
+            hasUnit: true,
+            confidence: Math.round(avgSc * 100),
+            minSc,
+            minCh
+          };
         }
       }
       return empty;
@@ -1053,17 +1072,18 @@ class GuildOcrProcessor {
       }
       if ((longRunRows / Math.max(1, bh)) >= 0.16) return true;
 
-      // 檢查實心核心像素比例（9x9 皆為前景代表雲朵/色塊，文字筆劃不會有大面積實心方塊）
+      // 檢查實心核心像素比例（依字高動態縮放核心半徑，避免誤殺粗體大字如 Wugaotiger / 伴水）
       if (bh >= 24 && bw >= 24 && totalPixels > 0) {
         let solidHits = 0;
-        const r = 4;
-        for (let y = yStart + r; y < yEnd - r; y += 2) {
-          for (let x = xStart + r; x <= xEnd - r; x += 2) {
+        const r = Math.max(5, Math.round(bh * 0.14));
+        const step = Math.max(2, Math.floor(r / 2));
+        for (let y = yStart + r; y < yEnd - r; y += step) {
+          for (let x = xStart + r; x <= xEnd - r; x += step) {
             if (!mask[y * cw + x]) continue;
             let allOn = true;
-            for (let dy = -r; dy <= r && allOn; dy += 2) {
+            for (let dy = -r; dy <= r && allOn; dy += step) {
               const ro = (y + dy) * cw;
-              for (let dx = -r; dx <= r; dx += 2) {
+              for (let dx = -r; dx <= r; dx += step) {
                 if (!mask[ro + x + dx]) {
                   allOn = false;
                   break;
@@ -1073,9 +1093,8 @@ class GuildOcrProcessor {
             if (allOn) solidHits++;
           }
         }
-        // stride=2 採樣約佔總像素 1/4，換算回實心比例
-        const solidRatio = (solidHits * 4) / totalPixels;
-        if (solidRatio >= 0.18) return true;
+        const solidRatio = (solidHits * step * step) / totalPixels;
+        if (solidRatio >= 0.32) return true;
       }
       return false;
     };
@@ -1192,10 +1211,153 @@ class GuildOcrProcessor {
         return bands.slice(0, 2);
       };
 
+      // 偵測「實心圓角底色貼紙框」（白底黑字、青底紫字、紅底黃字、綠底紅字等 LINE/IG/相簿文字框）
+      // 分開掃描「彩色實心框」與「白底黑字框」，避免兵種圖示黑邊黏連彩色貼紙框
+      const findStickerBoxes = () => {
+        const boxes = [];
+        const sx1 = Math.max(0, Math.floor(frameX + frameW * 0.035));
+        const sx2 = Math.min(w, Math.floor(frameX + frameW * 0.965));
+        const scw = sx2 - sx1;
+        if (scw < 40) return boxes;
+        const ssize = scw * ch;
+        const mVividBox = new Uint8Array(ssize);
+        const mWhiteBox = new Uint8Array(ssize);
+        for (let y = 0; y < ch; y++) {
+          const srcRow = (y1 + y) * w;
+          const dstRow = y * scw;
+          for (let x = 0; x < scw; x++) {
+            const fi = (srcRow + (sx1 + x)) * 4;
+            const r = fullData[fi], g = fullData[fi + 1], b = fullData[fi + 2];
+            const mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
+            const mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
+            const sat = mx - mn;
+            if (sat > 55 && mx > 110) mVividBox[dstRow + x] = 1;
+            if ((mn > 220 && sat < 30) || mx < 50) mWhiteBox[dstRow + x] = 1;
+          }
+        }
+        const minBoxW = Math.max(40, Math.floor(frameW * 0.18));
+        const scanMask = (mBox, expectWhite) => {
+          const active = new Uint8Array(ch);
+          for (let y = 0; y < ch; y++) {
+            const ro = y * scw;
+            let run = 0, bestRun = 0, gap = 0;
+            for (let x = 0; x < scw; x++) {
+              if (mBox[ro + x]) {
+                run += gap + 1;
+                gap = 0;
+                if (run > bestRun) bestRun = run;
+              } else {
+                gap++;
+                if (gap > 2) {
+                  run = 0;
+                  gap = 0;
+                }
+              }
+            }
+            if (bestRun >= minBoxW) active[y] = 1;
+          }
+          let y = 0;
+          while (y < ch) {
+            if (!active[y]) { y++; continue; }
+            let yEnd = y;
+            while (yEnd < ch && active[yEnd]) yEnd++;
+            const bh = yEnd - y;
+            if (bh >= Math.max(20, Math.floor(frameW * 0.045)) && bh <= Math.floor(frameW * 0.28)) {
+              let bx1 = scw, bx2 = -1;
+              for (let x = 0; x < scw; x++) {
+                let c = 0;
+                for (let yy = y; yy < yEnd; yy++) c += mBox[yy * scw + x];
+                if (c >= bh * 0.55) {
+                  if (x < bx1) bx1 = x;
+                  if (x > bx2) bx2 = x;
+                }
+              }
+              const bw = bx2 - bx1 + 1;
+              if (bw >= minBoxW && bw <= frameW * 0.92) {
+                const absCy = y1 + (y + yEnd) / 2;
+                const absCx = sx1 + (bx1 + bx2) / 2;
+                const isPowerCloud = statY && absCy < statY - frameW * 1.15 && absCx < frameX + frameW * 0.56;
+                if (!isPowerCloud) {
+                  const rs = [], gs = [], bs = [];
+                  const inset = Math.max(2, Math.min(5, Math.floor(bh * 0.08)));
+                  for (let xx = bx1 + inset; xx <= bx2 - inset; xx += 2) {
+                    for (const yy of [y + inset, yEnd - 1 - inset]) {
+                      if (yy < 0 || yy >= ch) continue;
+                      const fi = ((y1 + yy) * w + (sx1 + xx)) * 4;
+                      rs.push(fullData[fi]); gs.push(fullData[fi + 1]); bs.push(fullData[fi + 2]);
+                    }
+                  }
+                  if (rs.length >= 10) {
+                    rs.sort((a, b) => a - b); gs.sort((a, b) => a - b); bs.sort((a, b) => a - b);
+                    const bgR = rs[rs.length >> 1], bgG = gs[gs.length >> 1], bgB = bs[bs.length >> 1];
+                    const bgSat = Math.max(bgR, bgG, bgB) - Math.min(bgR, bgG, bgB);
+                    const isWhiteBg = Math.min(bgR, bgG, bgB) > 220 && bgSat < 30;
+                    const isVividBg = bgSat > 80 && Math.max(bgR, bgG, bgB) > 130;
+
+                    if ((expectWhite && isWhiteBg) || (!expectWhite && isVividBg)) {
+                      const padIn = Math.max(3, Math.floor(bh * 0.06));
+                      let tx1 = scw, tx2 = -1, ty1 = ch, ty2 = -1, fgCnt = 0;
+                      const innerArea = Math.max(1, (bw - padIn * 2) * (bh - padIn * 2));
+                      for (let yy = y + padIn; yy < yEnd - padIn; yy++) {
+                        for (let xx = bx1 + padIn; xx <= bx2 - padIn; xx++) {
+                          const fi = ((y1 + yy) * w + (sx1 + xx)) * 4;
+                          const r = fullData[fi], g = fullData[fi + 1], b = fullData[fi + 2];
+                          let isFg = false;
+                          if (isWhiteBg) {
+                            isFg = Math.max(r, g, b) < 115;
+                          } else {
+                            const dist = Math.abs(r - bgR) + Math.abs(g - bgG) + Math.abs(b - bgB);
+                            isFg = dist > 115;
+                          }
+                          if (isFg) {
+                            fgCnt++;
+                            if (xx < tx1) tx1 = xx;
+                            if (xx > tx2) tx2 = xx;
+                            if (yy < ty1) ty1 = yy;
+                            if (yy > ty2) ty2 = yy;
+                          }
+                        }
+                      }
+                      const fgRatio = fgCnt / innerArea;
+                      if (tx2 > tx1 + 10 && ty2 > ty1 + 10 && fgRatio >= 0.05 && fgRatio <= 0.62) {
+                        const tbh = ty2 - ty1 + 1;
+                        const tbw = tx2 - tx1 + 1;
+                        const tDens = fgCnt / Math.max(1, tbh * tbw);
+                        if (tDens >= 0.08 && tDens <= 0.68) {
+                          boxes.push({
+                            label: 'sticker',
+                            zone: zoneName,
+                            score: fgCnt * Math.sqrt(tbh) * 2.6 * zoneBoost,
+                            rx1: sx1 + tx1,
+                            ry1: y1 + ty1,
+                            rx2: sx1 + tx2,
+                            ry2: y1 + ty2,
+                            bh: tbh,
+                            bw: tbw,
+                            density: tDens,
+                            bgR, bgG, bgB, isWhiteBg
+                          });
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+            y = yEnd;
+          }
+        };
+        scanMask(mVividBox, false);
+        scanMask(mWhiteBox, true);
+        boxes.sort((a, b) => b.score - a.score);
+        return boxes.slice(0, 2);
+      };
+
       const candidates = [
-        ...findTopBands(mWhite, 'white', 1.5, 0.58),
-        ...findTopBands(mBlack, 'black', 1.6, 0.60),
-        ...findTopBands(mVivid, 'vivid', 1.5, 0.60)
+        ...findStickerBoxes(),
+        ...findTopBands(mWhite, 'white', 1.5, 0.78),
+        ...findTopBands(mBlack, 'black', 1.6, 0.78),
+        ...findTopBands(mVivid, 'vivid', 1.5, 0.78)
       ];
 
       // 白字黑邊去重（如 o奏花o）：若黑框與白字重疊度 > 50%，提升實心白字順位並壓低空心黑框
@@ -1221,7 +1383,7 @@ class GuildOcrProcessor {
       }
 
       candidates.sort((a, b) => b.score - a.score);
-      return candidates.slice(0, 3);
+      return candidates.slice(0, 4);
     };
 
     const renderCandidate = (cand) => {
@@ -1245,7 +1407,16 @@ class GuildOcrProcessor {
           const sat = mx - mn;
           let v = 255;
 
-          if (cand.label === 'black') {
+          if (cand.label === 'sticker') {
+            if (cand.isWhiteBg) {
+              if (mx <= 60) v = 0;
+              else if (mx < 130) v = Math.round(((mx - 60) / 70) * 255);
+            } else {
+              const dist = Math.abs(r - cand.bgR) + Math.abs(g - cand.bgG) + Math.abs(b - cand.bgB);
+              if (dist >= 145) v = 0;
+              else if (dist > 85) v = Math.round(((145 - dist) / 60) * 255);
+            }
+          } else if (cand.label === 'black') {
             if (mx <= 38) v = 0;
             else if (mx < 88) v = Math.round(((mx - 38) / 50) * 255);
           } else if (cand.label === 'white') {
@@ -1369,10 +1540,10 @@ class GuildOcrProcessor {
       };
     };
 
-    // 主區 (Zone 1)：棋盤內部與頂框（嚴格排除上方戰力氣泡、小電視與左側金屬框鉚釘）
-    const z1Y1 = statY ? Math.max(h * 0.16, statY - frameW * 1.09) : h * 0.25;
-    const z1Y2 = statY ? Math.min(h * 0.90, statY - frameW * 0.042) : h * 0.80;
-    const primaryCands = searchRegion(frameX + frameW * 0.095, z1Y1, frameX + frameW * 0.94, z1Y2, 'primary', 1.2);
+    // 主區 (Zone 1)：棋盤內部與頂框（涵蓋頂框跨線大字如 Wugaotiger/伴水/隨心/泥馬 與底側貼紙如 歐洲胖達，排除上方戰力氣泡）
+    const z1Y1 = statY ? Math.max(h * 0.16, statY - frameW * 1.22) : h * 0.25;
+    const z1Y2 = statY ? Math.min(h * 0.90, statY - frameW * 0.025) : h * 0.80;
+    const primaryCands = searchRegion(frameX + frameW * 0.075, z1Y1, frameX + frameW * 0.95, z1Y2, 'primary', 1.2);
 
     // 備援區 (Zone 2)：棋盤上方、電視下方（如「命不語」），僅在主區無可靠結果時才使用
     let fallbackCands = [];
@@ -1430,12 +1601,12 @@ class GuildOcrProcessor {
       }
     }
 
-    // 情況 2（次可靠）：無單位但為標準一位小數（如 24.5、35.0），且 OCR 信心度極高（>= 68）
-    const mDec = cleanStr.match(/^(\d{1,2}\.\d)$/);
-    if (mDec && conf >= 68) {
+    // 情況 2（次可靠）：無單位但為標準一位小數（如 24.5、35.0），或 M 被誤讀成 1/11（如 32.21 / 84.511），且 OCR 信心度足夠
+    const mDec = cleanStr.match(/^(\d{1,2}\.\d)(1{1,2})?$/);
+    if (mDec && (conf >= 65 || (mDec[2] && conf >= 45))) {
       const val = parseFloat(mDec[1]);
       if (val >= 1.0 && val <= 99.9) {
-        return { value: Math.round(val * 1000), certain: true, hasUnit: false, confidence: conf };
+        return { value: Math.round(val * 1000), certain: true, hasUnit: Boolean(mDec[2]), confidence: conf };
       }
     }
 
@@ -1618,14 +1789,49 @@ class GuildOcrProcessor {
         const sx = frameX + frameW * slot.x1;
         const sw = frameW * (slot.x2 - slot.x1);
 
-        // 首選：遊戲原生字型 7 狀態文法 Viterbi DP（< 3ms，絕不漏小數點、不把 M 看成 1/0）
-        let bestParsed = this.recognizeStatGameFont(img, sx, cropY, sw, cropH);
+        // 首選：遊戲原生字型 9 狀態文法 Viterbi DP（< 3ms，絕不漏小數點、不把 M 看成 1/0）
+        let bestParsed = this.recognizeStatGameFont(img, sx, cropY, sw, cropH, 0);
+        if (!bestParsed.certain) {
+          bestParsed = this.recognizeStatGameFont(img, sx, cropY, sw, cropH, -12);
+        }
+        if (!bestParsed.certain) {
+          bestParsed = this.recognizeStatGameFont(img, sx, cropY, sw, cropH, -22);
+        }
+        if (!bestParsed.certain && slot.key === 'pursuit') {
+          const sxAlt = frameX + frameW * 0.768;
+          const swAlt = frameW * (0.885 - 0.768);
+          bestParsed = this.recognizeStatGameFont(img, sxAlt, cropY, swAlt, cropH, 0);
+          if (!bestParsed.certain) {
+            bestParsed = this.recognizeStatGameFont(img, sxAlt, cropY, swAlt, cropH, 8);
+          }
+        }
+
+        // 邊界 5↔6 交叉驗證（極少數低分 6/5 緊貼 M 時，由高信心 Tesseract 輔助確認）
+        if (bestParsed.certain && bestParsed.minSc < 0.68 && (bestParsed.minCh === '6' || bestParsed.minCh === '5')) {
+          const cropUrl = this.enhanceWhiteOnPanelCrop(
+            img, sx, cropY, sw, cropH,
+            { scaleX: 3.5, scaleY: 3.5, pad: 20, contrastOffset: 0, isLeadership: false }
+          );
+          const res = await this.runTesseract(cropUrl, 'eng', {
+            tessedit_char_whitelist: '0123456789.MKmk',
+            tessedit_pageseg_mode: '7'
+          });
+          const txt = res.data ? res.data.text : (res.text || '');
+          const conf = res.data && typeof res.data.confidence === 'number' ? res.data.confidence : 0;
+          const tParsed = this.parseSingleStatValue(txt, slot.key, conf);
+          if (tParsed.certain && tParsed.value > 0 && conf >= 45) {
+            const diff = Math.abs(tParsed.value - bestParsed.value);
+            if (diff === 100 || diff === 1000) {
+              bestParsed = tParsed;
+            }
+          }
+        }
 
         // 備援：僅在遊戲字型未命中（如 K 單位或特殊字體）時才呼叫等比例 Tesseract，嚴格留空不硬猜
         if (!bestParsed.certain) {
           const cropUrl = this.enhanceWhiteOnPanelCrop(
             img, sx, cropY, sw, cropH,
-            { scaleX: 3.5, scaleY: 3.5, pad: 20, contrastOffset: 0, isLeadership: false }
+            { scaleX: 3.5, scaleY: 3.5, pad: 20, contrastOffset: -8, isLeadership: false }
           );
           const res = await this.runTesseract(cropUrl, 'eng', {
             tessedit_char_whitelist: '0123456789.MKmk',
@@ -1656,12 +1862,33 @@ class GuildOcrProcessor {
           let best = null;
           for (const cand of candList) {
             try {
-              const nRes = await this.runTesseract(cand.dataUrl, 'chi_tra+eng', {
+              const isSticker = cand.label === 'sticker';
+              const isCleanHighDens = isSticker || (typeof cand.density === 'number' && cand.density >= 0.16 && cand.bh >= 32);
+
+              let nRes = await this.runTesseract(cand.dataUrl, 'chi_tra+eng', {
                 tessedit_pageseg_mode: '7'
               });
-              const rawName = nRes.data ? nRes.data.text : (nRes.text || '');
-              const conf = nRes.data && typeof nRes.data.confidence === 'number' ? nRes.data.confidence : 0;
-              const cleaned = this.cleanPlayerName(rawName);
+              let rawName = nRes.data ? nRes.data.text : (nRes.text || '');
+              let conf = nRes.data && typeof nRes.data.confidence === 'number' ? nRes.data.confidence : 0;
+              let cleaned = this.cleanPlayerName(rawName);
+
+              // 若高品質實心字（貼紙框或清晰大字）在 chi_tra+eng 下信心偏低，補跑純繁體中文 chi_tra（避免把「井佑奈戈岸寺生」誤判成英文亂碼）
+              if (isCleanHighDens && (conf < 45 || !cleaned || this.isGarbledName(cleaned))) {
+                const cRes = await this.runTesseract(cand.dataUrl, 'chi_tra', {
+                  tessedit_pageseg_mode: '7'
+                });
+                const cRaw = cRes.data ? cRes.data.text : (cRes.text || '');
+                const cConf = cRes.data && typeof cRes.data.confidence === 'number' ? cRes.data.confidence : 0;
+                const cClean = this.cleanPlayerName(cRaw);
+                const cHasCjk = /[\u4e00-\u9fa5]/.test(cClean);
+                const prevHasCjk = /[\u4e00-\u9fa5]/.test(cleaned);
+                if (cClean && !this.isGarbledName(cClean) && (cConf > conf + 5 || (cHasCjk && !prevHasCjk && cConf >= 20))) {
+                  rawName = cRaw;
+                  conf = cConf;
+                  cleaned = cClean;
+                }
+              }
+
               if (!cleaned || this.isGarbledName(cleaned)) continue;
               if (leadership && cleaned === String(leadership)) continue;
 
@@ -1671,28 +1898,35 @@ class GuildOcrProcessor {
               const hasCjk = /[\u4e00-\u9fa5]/.test(cleaned);
               const isPureDigits = /^\d+$/.test(cleaned);
               const isPureAlpha = /^[a-zA-Z]+$/.test(cleaned);
+              const isAllCjk = /^[\u4e00-\u9fa5]+$/.test(cleaned);
 
-              // 嚴格門檻：未達信心標準直接放棄，避免硬塞誤讀亂碼（極細手寫體如密度 < 0.075 更嚴格要求 >= 75）
+              // 嚴格門檻：依字體清晰度分級，貼紙框與高密度大字容忍 Tesseract 低報 conf（如 茫呀茫呀茫 conf=0）
               const isSparseHandwriting = typeof cand.density === 'number' && cand.density < 0.075;
               if (isPureDigits) {
-                if (cleaned.length < 2 || cleaned.length > 5 || conf < 72) continue;
+                if (cleaned.length < 2 || cleaned.length > 6 || conf < (isSticker ? 45 : 70)) continue;
               } else if (hasCjk) {
                 const cjkCount = (cleaned.match(/[\u4e00-\u9fa5]/g) || []).length;
-                const baseConf = (cjkCount === 1 && cleaned.length === 1) ? 75 : 46;
-                const minConf = isSparseHandwriting ? Math.max(baseConf, 75) : baseConf;
-                if (conf < minConf) continue;
+                if (isAllCjk && cjkCount >= 3 && isCleanHighDens && cand.density >= 0.18 && cand.bh >= 36) {
+                  // 3 字以上極清晰純中文實心字：即便 Tesseract v5 回報 conf=0 仍可信
+                } else {
+                  let baseConf = (cjkCount === 1 && cleaned.length === 1) ? 75 : (isSticker ? 22 : (isCleanHighDens ? 30 : 46));
+                  const minConf = isSparseHandwriting ? Math.max(baseConf, 75) : baseConf;
+                  if (conf < minConf) continue;
+                }
               } else if (isPureAlpha) {
-                if (cleaned.length < 2 || conf < 58) continue;
+                const minAlpha = isSticker ? 35 : (isCleanHighDens && cleaned.length >= 4 ? 42 : 58);
+                if (cleaned.length < 2 || conf < minAlpha) continue;
               } else {
-                if (cleaned.length < 2 || conf < 55) continue;
+                const minMix = isSticker ? 35 : (isCleanHighDens && cleaned.length >= 4 ? 42 : 55);
+                if (cleaned.length < 2 || conf < minMix) continue;
               }
 
-              // 綜合評分（偏好高信心度與實心白/黑/彩字）
-              const rankScore = conf + (cleaned.length >= 2 ? 10 : 0);
+              // 綜合評分（優先貼紙框與高信心度實心字）
+              const rankScore = conf + (cleaned.length >= 2 ? 10 : 0) + (isSticker ? 25 : 0);
               if (!best || rankScore > best.rankScore) {
                 best = { name: cleaned, conf, rankScore };
               }
-              if (conf >= 82) break;
+              if (conf >= 82 || (isSticker && conf >= 65)) break;
             } catch (e) {
               console.warn('[Nickname OCR warning]', e);
             }
@@ -1903,10 +2137,9 @@ class GuildOcrProcessor {
     if (/求[幫帮]助|求助|求救|求支援|幫助\+?\d*|帮[忙助]|借兵|聊天|發言|發布/.test(s)) return true;
     if (/[~¯_―^><*]{2,}/.test(s) || /^[<\(\[\{（【][^\w\u4e00-\u9fa5]+[>\)\]\}）】]/.test(s)) return true;
 
-    // 2. 敵軍資訊與戰鬥判定結果（含錦武者、劍巫女、擲彈兵、海入道等各類關卡守衛）
-    if (/^(工兵|刀客|錦武者|锦武者|劍巫女|剑巫女|擲彈兵|掷弹兵|摸單兵|海入道|行政[專专][員员]|冰元素[學学]?[者者]?|力士|[專专][員员]|守衛|部隊|長老|護衛|巡邏)\d*$/i.test(s)) return true;
-    if (/工兵\d*|刀客\d*|錦武者|锦武者|劍巫女|剑巫女|擲彈兵|掷弹兵|海入道|行政[專专][員员]|冰元素|敵[軍部]|敌[军部]|軍實力|军实力|重實力/.test(s)) return true;
-    if (/^[\u4e00-\u9fa5]{2,4}\d{4,5}$/.test(s)) return true;
+    // 2. 敵軍資訊與戰鬥判定結果（含錦武者、劍巫女、擲彈兵、海入道等各類關卡守衛；不誤殺玩家名如 穿越者12742 / 炮灰9527）
+    if (/^(工兵|刀客|錦武者|锦武者|劍巫女|剑巫女|大巫女|擲彈兵|掷弹兵|摸單兵|海入道|行政[專专][員员]|保全[專专][員员]|交易[專专][員员]|冰元素[學学]?[者者]?|寒冰巫師|冰槍戰士|駐防司令|力士|[專专][員员]|守衛|部隊|長老|護衛|巡邏)\d*$/i.test(s)) return true;
+    if (/工兵\d*|刀客\d*|錦武者|锦武者|劍巫女|剑巫女|大巫女|擲彈兵|掷弹兵|海入道|行政[專专][員员]|保全[專专][員员]|交易[專专][員员]|冰元素|寒冰巫師|冰槍戰士|駐防司令|敵[軍部]|敌[军部]|軍實力|军实力|重實力/.test(s)) return true;
     if (/^(失敗|失败|勝利|胜利|平手|打平|戰鬥結束|战斗结束)$/.test(s)) return true;
 
     // 3. 戰力數值與系統單位
@@ -1933,6 +2166,10 @@ class GuildOcrProcessor {
     cleaned = cleaned.replace(/([a-zA-Z0-9])\s+(?=[\u4e00-\u9fa5])/g, '$1');
     cleaned = cleaned.replace(/([\u4e00-\u9fa5])\s+(?=[a-zA-Z0-9])/g, '$1');
 
+    // 清除中英交界處因表情貼圖殘留的引號/雜訊符號（如 "歐洲 “alu8" -> "歐洲alu8"）
+    cleaned = cleaned.replace(/([\u4e00-\u9fa5])\s*[“”"'`~•·°]+\s*([a-zA-Z0-9])/g, '$1$2');
+    // 清除位於中文暱稱左側的孤立雜訊前綴（如 "1! .」 命不語" -> "命不語", "一 - 你好厲害" -> "你好厲害"）
+    cleaned = cleaned.replace(/^(?:[\d一\-!！\.。、,，」』\]）】|｜/\\:;~`^'"]+\s+)+(?=[\u4e00-\u9fa5]{2,})/, '').trim();
     // 先剔除開頭的標註符號（如 +978 -> 978, #小明 -> 小明）
     cleaned = cleaned.replace(/^[+＋\-_#@\s]+/, '').trim();
 

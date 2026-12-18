@@ -3,6 +3,9 @@
  * 純動態辨識，絕不預設任何寫死名單，上傳多少張就辨識多少位成員！
  */
 
+// 遊戲原生字型極速字模（領導力 12x16 連通字元 + 四圍 7 狀態文法 Viterbi DP 16px 高字模）
+const GAME_FONT_TEMPLATES_HEX = {"th":16,"stat":{"0":{"w":9,"h":"000829464b39150300042854595756391301134a522b213b4f2d082a57310602154945123f531901000739521e4a4c0e0000043054265047090000032a552953460900000228572a54480a00000229582b544b0c0000032c582b514e1001000532572748541a0100083a562234582b030111484e171950491c1431563b0a08335955515a4c1c02010d304a4e421d0400"},"1":{"w":5,"h":"0003254832031f525f45234e5e6046454e3f5a45251f1e574504031857460000175746000018584700001858470000185846000018584700001858470001195846000119584500011957460001114435"},"2":{"w":9,"h":"03173a4d4d3a1503001947585253583f120123422b151a3d542e05070d0400031f4f3f0b00000000011548420d00000000011a4b3c0a000000000429502d05000000011041491802000000072e4f2d09020000031e4a3c110302000113404419040101000b384a2107010001072d49290a02000000224e41170b0a0a0903455d57464243433d1c3b4f4c47454646401f"},"3":{"w":9,"h":"082446524e330c0000264e58575c59310700283b261b2f574f1600080a02010b44572101000000000841572102000001031c4f4a160200091e2c444f290901011a49575d4e1f0400000e2f3c475744160000030a0d14385839020000020204195250050000000000104d540801010000011a534f0918160d0b1339563b09354743414751472008223d454543351f0f06"},"4":{"w":9,"h":"00000000123e3b0a00000000032a5b5311000000000b3c6054100000000324475b53130000000d3a43555417000002203b2b4a501601000e363115404c160103243f200b41501901133c35110b45551c012c4c2a0f11495620024359443638555f431841595550535f63562c18292d2c375a5b3417050d110e164b531e08020305020b434e1903010001000429381402"},"5":{"w":9,"h":"204953545455461600345b59514f5143140037552d110e100d03003e5118010000000000434f14010000000000465631211f11030000435f5d5a5a4c270700233b3a3b495c532201020505040d385d410200000000011855500300000000000f4d54040000000000104d52040101000001225845031a190e0c1a44592b033c514d4c5359421102234450524b34150501"},"6":{"w":9,"h":"0000061f3d4c4c380c00062d535854503d0e0225554b2a1a150d020f4a511d05010000002459350500000000003a59240f1a1b110400495b40495556472306516257463d43574b1d55613b1109123c583557581b020004215341535414000001184f454a591b000002195144355e3103000429573a1853511f0c19485423062c57564c5258370b010a2a474f4a320f02"},"7":{"w":9,"h":"4556565757575655354354535251535b5f3b0c13131313183c582c0000000000093d4f1a00000000021850410c000000000430562a03000000000e484e16000000000221573b0700000000073a5824010000000114514b100000000003295a3605000000000a42531c01000000011955420a0000000004325a2903010000000d4a511301010000001041320600000000"},"8":{"w":9,"h":"00093050564d2d0900052d5b5e595c532904124f5b2e19325649121d5a480b01114a52191a58480b00124d50160d4a5925092858430d02265a534052542504000e4c636262450e01062c58524659562a0723584e190a2853521f475c230200062c5a3a55510f0100021852445255140100031e54403e5e37110d183f582f184b5b5350565a421202153a4d514b341202"},"9":{"w":9,"h":"000b3352564b26050009385b5d595e552704245a52261830595118425e2d0300073a5d33525817000001205a4656551200000215554e545817000001175751465f30040108346052265b5731273c59635008345a605f584e5f4c00061e3132202b5b410000010102042f5c2e00010100011149531901050506123e5a2f060b36414350593d0c010c43575548290a0100"},"M":{"w":11,"h":"023d4819010002204b3a0203505e2b02000435604c02035061330300063b614d020351613705000a40614c020351603d0c011245604c0203515e4416021d475e4d0203515b46200325465a4d020351584227072b40574d02035156382e103135554d020350532e3521372b534d02035052243a343a21524c020350501b3f4b3a1a514c02034f4f143d5a3416514c0203504e10345b2a13504c0203504e0f2a552012504b02033d3b091836100b3b3802"},".":{"w":3,"h":"00000000000000000000000000000000000000000000000000000000000000000000000005060130360d4d551a384115"}},"lead":{"0":"00000421485150441d030000000221525d505460521d01000009426151232d5b623c0600000c49624d16205763470a00010d4c635018205763490c01010f51645118205764490c01011153645218205763490c010111526452171f57644a0c010110516452171e5763490c01010f4f6451171f5763490c01010f4d6351171f5763480c01010e4e6350171f5763480c01010e4d634f18205763460b01010a3e5e512c355c6035080101061c495a5457604a17060101060a21465051471e090601","1":"00000000000c374f2601000000000006193f5e61310100000000033057616460300100000000011e415a63603101000000000001083b62613102000000000000012d61613101000000000000012b62613202000000000000012b61613101000000000000012b62613101000000000000012b61613101000000000000012b61613101000000000000012b61603102000000000000012b616031020000000000000029615f2f010000000000000129616030010000000000000020524f25010000","2":"000001183e4d4d320f00000000000d465b474c5a3e0900000001295d4d1218535b22000000043d6347080d5062320100000541614407135563380200000222361e042a5f613101000000010301084363591b000000000000001b57634809000000000000063f625f2f020000000000011b5762450c000000000000053b615a1f010000000000001753624309000000000000063b61561c010000000000011b5563480e030200000000043a61645c463d310c0000000330505153535344120000","3":"000008314d525345220400000001235a604b4d605116000000053c625418215d5e2701000009465f480a185b61300300000522311e031b5c5f2b0200000102030209315f53170100000000000d3e5862480d0100000000000b385663571d01000000020303082f5f603102000004273828071c5b613c05000008455e4a0d1a5a613f0600000743604a0c195a61400600000843614c0d185a613d060000053660561d245c5e2f04000002184b5b4c4f5d4814020000010416394c4e3b15040200","4":"000000001b4f5858440c000000000003356164644d0c00000000000a496363634a0a000000000012516162634a0a00000000012350515e63480a00000000073f44355a614509000000001352301a5660440a0000000123561d0e5161440a000000063b4d0f0d516144090000000f504c141c58624e1300000012555c484c61635f3604000012566363636463634c0900000b3c4746526163603d050000010507071d555f4c17000000000000000e4f5e420a000000000000000a404f34070000","5":"0007314d5150535645110100010b47635e43393d310c0100010a47634a0d030403010000010b48634707020401000000010b47625325303d21030000010c47625d44505f511c0100010c466156252e58603e050001082b3f310b1d5562470800010407090601165362470a01000305070400114f62480a010004203323030e4c62470a010008405940060d4b62480a010008415b42070e4c62460a0100083d5f4e171e4e5c39080101051f525d4b4d57471a0501010408274b504f4420080401","6":"0000041f4450514c2f090000000220505a4d505e5a2d050000073b5e5320224c5b420d01000d46614f11051f32260d0201104b62531906090c0a070101114b625c3d37372609010001114c625e4745535127020001124c62572828516040070001124b62531c1a4c61480d01011149615115124860491001011049614e12104860491102011049624f110f48614a1102010f47614f111048614a1102010c3b5e5420225061450f02010921505c4a4b5b552b0c0201090f294746474629100a02","7":"0000204d535354544a1800000000285d626263635b2000000000265a5e5f62635c1f000000000e272b3351635a1d00000000000101043060571600000000000000012b605411000000000000000233614e0c00000000000000063e603f060000000000000011505e2b0100000000000000205d5c1f00000000000000012b615918000000000000000234624f0d000000000000000540613e05000000000000000e4f603102000000000000001f5c5e2500000000000000001c514b1600000000","8":"000004234c5655431901000000001c555e484b5f4c12000000023562571c245d5f2f02000005426353121b5c613703000006466354121c5c613503000005406355121d5c5f2f02000001285c59242c5d5318000000001553625657624508000000012a5d614f50615419000000054263551c215960360300000647634f0c1356623e0400000646634f0c1456623e040000064663500e1658623d040000054263561c235c6133020000022958604f5260521a0000000006234453513c1d040000","9":"000007294b52513f1702000000032b59605259604a150000000b4a635522335e5f330300000e51634a0c175563470700000e51634a0a1251634a0900000e51634c0b114f624a0800000e51634b0c104d614a0900000e50634d101951614a0900000c4c63582d3c5f624a09000004325c60515662624909000000092c3c2e375861470800000001070804174f61480800000421332203124f6244070000073e5e4c161f555d2f0300000122545d494d5c49130000000004244a524f3b17020000","/":"000000000000114934030000000000000001245b330200000000000000053c5e2500000000000000000e515b1d000000000000000015564c0e00000000000000001f563504000000000000000436582501000000000000000e4e541800000000000000001d59420800000000000000022f5d330200000000000000053d5a2201000000000000000d4d511200000000000000001d59460900000000000000022f5e350300000000000000053e5c25010000000000000006394111000000000000"}};
+
 class GuildOcrProcessor {
   constructor() {
     // 由使用者自行於瀏覽器 localStorage 設定 Gemini API Key（不內建任何金鑰）
@@ -14,6 +17,526 @@ class GuildOcrProcessor {
     // 快取 Tesseract.js v5 Worker，避免重複下載語言包並正確套用白名單與 PSM 參數
     this._workers = {};
     this._workerPromises = {};
+    this._fontTemplates = null;
+  }
+
+  /**
+   * 延遲解包遊戲字型模板（正規化零均值單位向量，供毫秒級 NCC 匹配）
+   */
+  getGameFontTemplates() {
+    if (this._fontTemplates) return this._fontTemplates;
+    const decodeHex = (hexStr) => {
+      const len = hexStr.length >> 1;
+      const raw = new Float32Array(len);
+      let sum = 0;
+      for (let i = 0; i < len; i++) {
+        const v = parseInt(hexStr.substr(i * 2, 2), 16) / 100.0;
+        raw[i] = v;
+        sum += v;
+      }
+      const mean = sum / Math.max(1, len);
+      const norm = new Float32Array(len);
+      let sq = 0;
+      for (let i = 0; i < len; i++) {
+        const d = raw[i] - mean;
+        norm[i] = d;
+        sq += d * d;
+      }
+      const inv = 1.0 / (Math.sqrt(sq) + 1e-6);
+      for (let i = 0; i < len; i++) norm[i] *= inv;
+      return { raw, norm, mass: sum };
+    };
+
+    const stat = {};
+    for (const [ch, obj] of Object.entries(GAME_FONT_TEMPLATES_HEX.stat)) {
+      stat[ch] = { w: obj.w, ...decodeHex(obj.h) };
+    }
+    const lead = {};
+    for (const [ch, hex] of Object.entries(GAME_FONT_TEMPLATES_HEX.lead)) {
+      lead[ch] = decodeHex(hex);
+    }
+    this._fontTemplates = { th: GAME_FONT_TEMPLATES_HEX.th, stat, lead };
+    return this._fontTemplates;
+  }
+
+  /**
+   * 雙線性縮放灰階浮點陣列 (srcH x srcW -> dstH x dstW)
+   */
+  bilinearResizeGrid(src, srcW, srcH, dstW, dstH) {
+    const dst = new Float32Array(dstW * dstH);
+    const scaleX = srcW / dstW;
+    const scaleY = srcH / dstH;
+    for (let y = 0; y < dstH; y++) {
+      const fy = (y + 0.5) * scaleY - 0.5;
+      const y0 = Math.max(0, Math.min(srcH - 1, Math.floor(fy)));
+      const y1 = Math.max(0, Math.min(srcH - 1, y0 + 1));
+      const wy = Math.max(0, Math.min(1, fy - y0));
+      const row0 = y0 * srcW;
+      const row1 = y1 * srcW;
+      const dstRow = y * dstW;
+      for (let x = 0; x < dstW; x++) {
+        const fx = (x + 0.5) * scaleX - 0.5;
+        const x0 = Math.max(0, Math.min(srcW - 1, Math.floor(fx)));
+        const x1 = Math.max(0, Math.min(srcW - 1, x0 + 1));
+        const wx = Math.max(0, Math.min(1, fx - x0));
+        const v00 = src[row0 + x0], v10 = src[row0 + x1];
+        const v01 = src[row1 + x0], v11 = src[row1 + x1];
+        const top = v00 + (v10 - v00) * wx;
+        const bot = v01 + (v11 - v01) * wx;
+        dst[dstRow + x] = top + (bot - top) * wy;
+      }
+    }
+    return dst;
+  }
+
+  /**
+   * 擷取白字灰底區域為浮點墨水圖 (0=白底, 1=純黑字墨水)，並自動清除水平/右側面板框線
+   */
+  extractRawInkGrid(img, sx, sy, sw, sh, isLeadership = false) {
+    const scale = 3.5;
+    const cx1 = Math.max(0, Math.floor(sx));
+    const cy1 = Math.max(0, Math.floor(sy));
+    const cx2 = Math.min(img.width, Math.ceil(sx + sw));
+    const cy2 = Math.min(img.height, Math.ceil(sy + sh));
+    const cw = Math.max(1, cx2 - cx1);
+    const ch = Math.max(1, cy2 - cy1);
+    const outW = Math.max(1, Math.round(cw * scale));
+    const outH = Math.max(1, Math.round(ch * scale));
+
+    const work = document.createElement('canvas');
+    work.width = outW;
+    work.height = outH;
+    const wctx = work.getContext('2d');
+    wctx.imageSmoothingEnabled = true;
+    wctx.imageSmoothingQuality = 'high';
+    wctx.drawImage(img, cx1, cy1, cw, ch, 0, 0, outW, outH);
+
+    const d = wctx.getImageData(0, 0, outW, outH).data;
+    const n = outW * outH;
+    const lums = new Float32Array(n);
+    const sampleStep = Math.max(1, Math.floor(n / 1500));
+    const samples = [];
+    for (let p = 0; p < n; p++) {
+      const i = p * 4;
+      const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+      lums[p] = lum;
+      if (p % sampleStep === 0) samples.push(lum);
+    }
+    samples.sort((a, b) => a - b);
+    const pct = isLeadership ? 0.50 : 0.40;
+    const bgLum = samples.length ? samples[Math.floor(samples.length * pct)] : 145;
+    const low = isLeadership ? Math.max(155, bgLum + 18) : (bgLum + 12);
+    const high = isLeadership ? Math.max(215, low + 45) : Math.max(bgLum + 44, 196);
+    const span = Math.max(10, high - low);
+    const maxSat = isLeadership ? 55 : 52;
+
+    const ink = new Float32Array(n);
+    for (let p = 0; p < n; p++) {
+      const i = p * 4;
+      const r = d[i], g = d[i + 1], b = d[i + 2];
+      const sat = Math.max(r, g, b) - Math.min(r, g, b);
+      if (sat <= maxSat) {
+        const lum = lums[p];
+        if (lum >= high) ink[p] = 1.0;
+        else if (lum > low) ink[p] = (lum - low) / span;
+      }
+    }
+
+    if (!isLeadership) {
+      const edgeH = Math.max(3, Math.floor(outH * 0.18));
+      const wipeRow = (y) => {
+        const ro = y * outW;
+        let x = 0;
+        while (x < outW) {
+          if (ink[ro + x] <= 0.25) { x++; continue; }
+          let xe = x;
+          while (xe < outW && ink[ro + xe] > 0.25) xe++;
+          if ((xe - x) > outW * 0.16) {
+            for (let k = x; k < xe; k++) ink[ro + k] = 0;
+          }
+          x = xe;
+        }
+      };
+      for (let y = 0; y < edgeH; y++) wipeRow(y);
+      for (let y = outH - edgeH; y < outH; y++) wipeRow(y);
+
+      // 清除右側邊緣垂直面板框線
+      const xStartR = Math.floor(outW * 0.90);
+      for (let x = xStartR; x < outW; x++) {
+        let cnt = 0;
+        for (let y = 0; y < outH; y++) {
+          if (ink[y * outW + x] > 0.25) cnt++;
+        }
+        if (cnt > outH * 0.50) {
+          for (let y = 0; y < outH; y++) ink[y * outW + x] = 0;
+        }
+      }
+    }
+    return { ink, w: outW, h: outH };
+  }
+
+  /**
+   * 4-連通元件分割（精準定位文字高度與各字元外框）
+   */
+  segmentCleanGlyphs(ink, W, H, isLeadership = false) {
+    const thresh = isLeadership ? 0.35 : 0.30;
+    const visited = new Uint8Array(W * H);
+    const comps = [];
+    const stackX = new Int32Array(W * H);
+    const stackY = new Int32Array(W * H);
+
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const idx = y * W + x;
+        if (ink[idx] > thresh && !visited[idx]) {
+          visited[idx] = 1;
+          let sp = 0;
+          stackX[sp] = x; stackY[sp] = y; sp++;
+          let x1 = x, x2 = x, y1 = y, y2 = y, area = 0;
+          while (sp > 0) {
+            sp--;
+            const cx = stackX[sp], cy = stackY[sp];
+            area++;
+            if (cx < x1) x1 = cx;
+            if (cx > x2) x2 = cx;
+            if (cy < y1) y1 = cy;
+            if (cy > y2) y2 = cy;
+            if (cy > 0) {
+              const ni = (cy - 1) * W + cx;
+              if (ink[ni] > thresh && !visited[ni]) { visited[ni] = 1; stackX[sp] = cx; stackY[sp] = cy - 1; sp++; }
+            }
+            if (cy + 1 < H) {
+              const ni = (cy + 1) * W + cx;
+              if (ink[ni] > thresh && !visited[ni]) { visited[ni] = 1; stackX[sp] = cx; stackY[sp] = cy + 1; sp++; }
+            }
+            if (cx > 0) {
+              const ni = cy * W + (cx - 1);
+              if (ink[ni] > thresh && !visited[ni]) { visited[ni] = 1; stackX[sp] = cx - 1; stackY[sp] = cy; sp++; }
+            }
+            if (cx + 1 < W) {
+              const ni = cy * W + (cx + 1);
+              if (ink[ni] > thresh && !visited[ni]) { visited[ni] = 1; stackX[sp] = cx + 1; stackY[sp] = cy; sp++; }
+            }
+          }
+          comps.push({ x1, y1, x2, y2, bw: x2 - x1 + 1, bh: y2 - y1 + 1, area });
+        }
+      }
+    }
+
+    const tall = comps.filter(c => c.bh >= H * 0.32 && c.bh <= H * 0.92 && c.bw <= H * 1.6 && c.area >= 16);
+    if (!tall.length) return { glyphs: [], medH: 0, yTop: 0, yBot: 0 };
+
+    const medianOf = (arr) => {
+      const s = [...arr].sort((a, b) => a - b);
+      const mid = Math.floor(s.length / 2);
+      return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
+    };
+
+    const medH = medianOf(tall.map(c => c.bh));
+    const medCy = medianOf(tall.map(c => (c.y1 + c.y2) / 2));
+    const yTop = Math.round(medianOf(tall.map(c => c.y1)));
+    const yBot = Math.round(medianOf(tall.map(c => c.y2)));
+
+    const chars = [];
+    for (const c of comps) {
+      const cy = (c.y1 + c.y2) / 2;
+      if (c.bh >= medH * 0.65 && c.bh <= medH * 1.30 && Math.abs(cy - medCy) <= medH * 0.35) {
+        if (c.bw > medH * 1.5 && c.area / Math.max(1, c.bw * c.bh) > 0.65) continue;
+        chars.push(c);
+      }
+    }
+    if (!chars.length) return { glyphs: [], medH, yTop, yBot };
+    chars.sort((a, b) => a.x1 - b.x1);
+    while (chars.length >= 2 && (chars[chars.length - 1].x1 - chars[chars.length - 2].x2) > medH * 1.15) chars.pop();
+    while (chars.length >= 2 && (chars[1].x1 - chars[0].x2) > medH * 1.15) chars.shift();
+    return { glyphs: chars, medH, yTop, yBot };
+  }
+
+  /**
+   * 遊戲原生字型極速辨識領導力 (12x16 歸一化字模 NCC 匹配，杜絕 5/2、7/1 誤認，耗時 < 2ms)
+   */
+  recognizeLeadershipGameFont(img, sx, sy, sw, sh) {
+    try {
+      const { ink, w: W, h: H } = this.extractRawInkGrid(img, sx, sy, sw, sh, true);
+      const { glyphs, medH } = this.segmentCleanGlyphs(ink, W, H, true);
+      if (!glyphs.length || medH < 6) return 0;
+
+      const tmps = this.getGameFontTemplates().lead;
+      let str = '';
+      let minSc = 1.0;
+
+      for (const g of glyphs) {
+        const bw = g.x2 - g.x1 + 1;
+        const bh = g.y2 - g.y1 + 1;
+        const boxH = Math.max(bh, Math.round(medH));
+        const boxW = Math.max(bw, Math.round(boxH * 0.78));
+        const canvas = new Float32Array(boxW * boxH);
+        const oy = Math.floor((boxH - bh) / 2);
+        const ox = Math.floor((boxW - bw) / 2);
+        for (let yy = 0; yy < bh; yy++) {
+          const srcRow = (g.y1 + yy) * W + g.x1;
+          const dstRow = (oy + yy) * boxW + ox;
+          for (let xx = 0; xx < bw; xx++) canvas[dstRow + xx] = ink[srcRow + xx];
+        }
+        const vec = this.bilinearResizeGrid(canvas, boxW, boxH, 12, 16);
+        let sum = 0;
+        for (let i = 0; i < 192; i++) sum += vec[i];
+        const mean = sum / 192;
+        let sq = 0;
+        for (let i = 0; i < 192; i++) {
+          vec[i] -= mean;
+          sq += vec[i] * vec[i];
+        }
+        const inv = 1.0 / (Math.sqrt(sq) + 1e-6);
+        for (let i = 0; i < 192; i++) vec[i] *= inv;
+
+        let bestCh = '';
+        let bestSc = -1;
+        for (const [ch, t] of Object.entries(tmps)) {
+          let dot = 0;
+          for (let i = 0; i < 192; i++) dot += vec[i] * t.norm[i];
+          if (dot > bestSc) {
+            bestSc = dot;
+            bestCh = ch;
+          }
+        }
+        str += bestCh;
+        if (bestSc < minSc) minSc = bestSc;
+      }
+
+      if (str.includes('/')) {
+        const parts = str.split('/');
+        if (parts.length === 2 && /^\d{4}$/.test(parts[0]) && /^\d{4}$/.test(parts[1])) {
+          const a = parseInt(parts[0], 10);
+          const b = parseInt(parts[1], 10);
+          if (a === b && a >= 1000 && a <= 9999 && minSc >= 0.62) return a;
+          if (a < b && a >= 1000 && a <= 9999 && a >= b * 0.4 && minSc >= 0.72) return a;
+        }
+      }
+      return 0;
+    } catch (e) {
+      console.warn('[GameFont Lead fallback]', e);
+      return 0;
+    }
+  }
+
+  /**
+   * 遊戲原生字型 7 狀態文法 Viterbi DP 辨識單格四圍屬性（完美處理黏連 4M/2M/5M、極小點號、弱對比追擊，耗時 < 3ms）
+   */
+  recognizeStatGameFont(img, sx, sy, sw, sh) {
+    const empty = { value: 0, certain: false, hasUnit: false, confidence: 0 };
+    try {
+      const { ink, w: W, h: H } = this.extractRawInkGrid(img, sx, sy, sw, sh, false);
+      const { glyphs, yTop, yBot } = this.segmentCleanGlyphs(ink, W, H, false);
+      if (!glyphs.length || yBot <= yTop + 4) return empty;
+
+      const textH = yBot - yTop + 1;
+      const xMinOk = Math.max(0, glyphs[0].x1 - Math.floor(textH * 1.4));
+      const xMaxOk = Math.min(W, glyphs[glyphs.length - 1].x2 + Math.floor(textH * 0.6));
+      let x0 = -1, x1 = -1;
+      for (let x = xMinOk; x < xMaxOk; x++) {
+        let colMax = 0;
+        for (let y = yTop; y <= yBot; y++) {
+          const v = ink[y * W + x];
+          if (v > colMax) colMax = v;
+        }
+        if (colMax > 0.18) {
+          if (x0 === -1) x0 = x;
+          x1 = x + 1;
+        }
+      }
+      if (x0 === -1 || x1 <= x0 + 2) return empty;
+
+      const subW = x1 - x0;
+      const sub = new Float32Array(subW * textH);
+      const nz = [];
+      for (let y = 0; y < textH; y++) {
+        const srcRow = (yTop + y) * W + x0;
+        const dstRow = y * subW;
+        for (let x = 0; x < subW; x++) {
+          const v = ink[srcRow + x];
+          sub[dstRow + x] = v;
+          if (v > 0.10) nz.push(v);
+        }
+      }
+      if (nz.length > 0) {
+        nz.sort((a, b) => a - b);
+        const pk = nz[Math.floor(nz.length * 0.92)];
+        if (pk > 0.15) {
+          for (let i = 0; i < sub.length; i++) sub[i] = Math.min(1.0, sub[i] / pk);
+        }
+      }
+
+      const { th: TH, stat: tmps } = this.getGameFontTemplates();
+      const nw = Math.max(4, Math.round(subW * (TH / textH)));
+      const resized = this.bilinearResizeGrid(sub, subW, textH, nw, TH);
+      const padX = 2;
+      const SW = nw + padX * 2;
+      const s = new Float32Array(SW * TH);
+      for (let y = 0; y < TH; y++) {
+        for (let x = 0; x < nw; x++) s[y * SW + (x + padX)] = resized[y * nw + x];
+      }
+
+      const colInk = new Float32Array(SW);
+      const prefInk = new Float32Array(SW + 1);
+      for (let x = 0; x < SW; x++) {
+        let sum = 0;
+        for (let y = 0; y < TH; y++) sum += s[y * SW + x];
+        colInk[x] = sum;
+        prefInk[x + 1] = prefInk[x] + sum;
+      }
+
+      const NEG_INF = -1e9;
+      const nccTable = {};
+      for (const [ch, t] of Object.entries(tmps)) {
+        const tw = t.w;
+        const arrSc = new Float32Array(SW + 1);
+        arrSc.fill(NEG_INF);
+        const len = tw * TH;
+        const patch = new Float32Array(len);
+        for (let x = 0; x <= SW - tw; x++) {
+          let pMass = 0;
+          for (let y = 0; y < TH; y++) {
+            const sRow = y * SW + x;
+            const pRow = y * tw;
+            for (let dx = 0; dx < tw; dx++) {
+              const v = s[sRow + dx];
+              patch[pRow + dx] = v;
+              pMass += v;
+            }
+          }
+          if (pMass < (ch === '.' ? 1.0 : 5.5)) continue;
+          if (ch === '.' && pMass > t.mass * 2.5) continue;
+          const pMean = pMass / len;
+          let sq = 0, dot = 0, absDiff = 0;
+          for (let i = 0; i < len; i++) {
+            const pm = patch[i] - pMean;
+            sq += pm * pm;
+            dot += pm * t.norm[i];
+            absDiff += Math.abs(patch[i] - t.raw[i]);
+          }
+          const pNorm = Math.sqrt(sq);
+          if (pNorm < 1e-4) continue;
+          const ncc = dot / pNorm;
+          const l1 = 1.0 - absDiff / len;
+          arrSc[x] = 0.80 * ncc + 0.20 * l1;
+        }
+        nccTable[ch] = arrSc;
+      }
+
+      // 7 狀態文法自動機：XXXM / XX.XM / XXM / X.XM
+      const transitions = [
+        ['1','2','3','4','5','6','7','8','9'].map(c => [c, 1]),
+        [...'0123456789'.split('').map(c => [c, 2]), ['.', 4], ['M', 6]],
+        [...'0123456789'.split('').map(c => [c, 3]), ['.', 4], ['M', 6]],
+        [['M', 6]],
+        '0123456789'.split('').map(c => [c, 5]),
+        [['M', 6]],
+        []
+      ];
+
+      const numStates = 7;
+      const dpScore = new Float32Array((SW + 1) * numStates);
+      dpScore.fill(NEG_INF);
+      const dpPrevX = new Int16Array((SW + 1) * numStates);
+      dpPrevX.fill(-1);
+      const dpPrevSt = new Int8Array((SW + 1) * numStates);
+      dpPrevSt.fill(-1);
+      const dpCh = new Array((SW + 1) * numStates).fill('');
+      const dpChSc = new Float32Array((SW + 1) * numStates);
+
+      dpScore[0] = 0;
+
+      for (let x = 0; x < SW; x++) {
+        for (let st = 0; st < numStates; st++) {
+          const curIdx = x * numStates + st;
+          const baseSc = dpScore[curIdx];
+          if (baseSc <= NEG_INF / 2) continue;
+
+          // 1px 空白步進（重罰未解釋之墨水，不罰純白空隙）
+          const gapSc = baseSc - colInk[x] * 0.85;
+          const nextGapIdx = (x + 1) * numStates + st;
+          if (gapSc > dpScore[nextGapIdx]) {
+            dpScore[nextGapIdx] = gapSc;
+            dpPrevX[nextGapIdx] = x;
+            dpPrevSt[nextGapIdx] = st;
+            dpCh[nextGapIdx] = '';
+            dpChSc[nextGapIdx] = 1.0;
+          }
+
+          // 依文法轉移擺放字模
+          const trans = transitions[st];
+          for (let ti = 0; ti < trans.length; ti++) {
+            const ch = trans[ti][0];
+            const nst = trans[ti][1];
+            const t = tmps[ch];
+            if (!t) continue;
+            const tw = t.w;
+            if (x + tw > SW) continue;
+            const sc = nccTable[ch][x];
+            if (sc < (ch === '.' ? 0.48 : 0.54)) continue;
+
+            const winInk = prefInk[x + tw] - prefInk[x];
+            const stepGain = winInk * (sc - 0.35) + (sc - 0.55) * 3.0;
+            const nx = x + tw;
+            const nIdx = nx * numStates + nst;
+            if (baseSc + stepGain > dpScore[nIdx]) {
+              dpScore[nIdx] = baseSc + stepGain;
+              dpPrevX[nIdx] = x;
+              dpPrevSt[nIdx] = st;
+              dpCh[nIdx] = ch;
+              dpChSc[nIdx] = sc;
+            }
+            // 寬字元 (tw >= 7) 允許 1px 黏連微重疊（解決 4M / 2M / 5M 黏連）
+            if (tw >= 7 && nx - 1 > x) {
+              const ovSc = baseSc + stepGain - colInk[nx - 1] * 0.35 - 0.15;
+              const ovIdx = (nx - 1) * numStates + nst;
+              if (ovSc > dpScore[ovIdx]) {
+                dpScore[ovIdx] = ovSc;
+                dpPrevX[ovIdx] = x;
+                dpPrevSt[ovIdx] = st;
+                dpCh[ovIdx] = ch;
+                dpChSc[ovIdx] = sc;
+              }
+            }
+          }
+        }
+      }
+
+      const endIdx = SW * numStates + 6;
+      if (dpScore[endIdx] <= NEG_INF / 2) return empty;
+
+      const seq = [];
+      let cx = SW, cst = 6;
+      while (cx > 0) {
+        const idx = cx * numStates + cst;
+        const ch = dpCh[idx];
+        if (ch) seq.push({ ch, sc: dpChSc[idx] });
+        const px = dpPrevX[idx];
+        const pst = dpPrevSt[idx];
+        if (px < 0) break;
+        cx = px;
+        cst = pst;
+      }
+      seq.reverse();
+      const txt = seq.map(o => o.ch).join('');
+      const nonDot = seq.filter(o => o.ch !== '.');
+      if (!nonDot.length) return empty;
+      const minSc = Math.min(...nonDot.map(o => o.sc));
+      const avgSc = nonDot.reduce((a, b) => a + b.sc, 0) / nonDot.length;
+
+      const m = txt.match(/^(\d{1,3}(?:\.\d)?)M$/);
+      if (m && minSc >= 0.60 && avgSc >= 0.72) {
+        const v = parseFloat(m[1]);
+        if (v >= 1.0 && v <= 999.0) {
+          return { value: Math.round(v * 1000), certain: true, hasUnit: true, confidence: Math.round(avgSc * 100) };
+        }
+      }
+      return empty;
+    } catch (e) {
+      console.warn('[GameFont Stat fallback]', e);
+      return empty;
+    }
   }
 
   setGeminiKey(key) {
@@ -662,16 +1185,17 @@ class GuildOcrProcessor {
               else if (mn > 185) v = Math.round(((225 - mn) / 40) * 255);
             }
           } else {
-            if (sat > 125 && mx > 175) v = 0;
-            else if (sat > 95 && mx > 160) v = Math.round(((125 - sat) / 30) * 255);
+            if (sat >= 100 && mx >= 160) v = 0;
+            else if (sat > 60 && mx >= 140) v = Math.round(((100 - sat) / 40) * 255);
           }
           gray[dstRow + xx] = v;
         }
       }
 
-      // 細筆劃手寫體或細字體（如「口水流」「恩恩」）：做 1px 暗部膨脹避免縮放後斷筆
+      // 細筆劃手寫體或細彩字（如「口水流」「恩恩」）：做 1px 暗部膨脹避免縮放後斷筆
       let finalGray = gray;
-      if (cand.density < 0.11) {
+      const shouldDilate = cand.density < 0.11 || (cand.label === 'vivid' && cand.density < 0.15);
+      if (shouldDilate) {
         finalGray = new Uint8Array(outW * outH);
         for (let yy = 0; yy < outH; yy++) {
           for (let xx = 0; xx < outW; xx++) {
@@ -734,7 +1258,8 @@ class GuildOcrProcessor {
         zone: cand.zone,
         score: cand.score,
         bh: cand.bh,
-        bw: cand.bw
+        bw: cand.bw,
+        density: cand.density
       };
     };
 
@@ -908,24 +1433,27 @@ class GuildOcrProcessor {
         statY = barInfo.barY - 0.161 * frameW;
       }
 
-      // Step 1: 辨識領導力（嚴格雙側驗證，未確定直接留空）
+      // Step 1: 辨識領導力（優先使用遊戲原生字型 12x16 精準字模，毫秒級 0 誤讀；未命中才降級 Tesseract）
       progressCallback(48, '🔢 解析領導力數值...');
       if (leadY !== null) {
-        const leadImg = this.enhanceWhiteOnPanelCrop(
-          img,
-          frameX + frameW * 0.075,
-          leadY - frameW * 0.023,
-          frameW * 0.205,
-          frameW * 0.040,
-          { scaleX: 3.6, scaleY: 3.4, pad: 20, isLeadership: true }
-        );
-        const res = await this.runTesseract(leadImg, 'eng', {
-          tessedit_char_whitelist: '0123456789/',
-          tessedit_pageseg_mode: '7'
-        });
-        const leadText = res.data ? res.data.text : (res.text || '');
-        const leadConf = res.data && typeof res.data.confidence === 'number' ? res.data.confidence : 0;
-        leadership = this.parseLeadershipText(leadText, leadConf, true);
+        const lx = frameX + frameW * 0.075;
+        const ly = leadY - frameW * 0.023;
+        const lw = frameW * 0.200;
+        const lh = frameW * 0.040;
+        leadership = this.recognizeLeadershipGameFont(img, lx, ly, lw, lh);
+        if (!leadership) {
+          const leadImg = this.enhanceWhiteOnPanelCrop(
+            img, lx, ly, lw, lh,
+            { scaleX: 3.5, scaleY: 3.5, pad: 20, isLeadership: true }
+          );
+          const res = await this.runTesseract(leadImg, 'eng', {
+            tessedit_char_whitelist: '0123456789/',
+            tessedit_pageseg_mode: '7'
+          });
+          const leadText = res.data ? res.data.text : (res.text || '');
+          const leadConf = res.data && typeof res.data.confidence === 'number' ? res.data.confidence : 0;
+          leadership = this.parseLeadershipText(leadText, leadConf, true);
+        }
       }
 
       // 備援：當進度條被貼紙遮蓋（如「泥馬」）或領導力為 0 時，掃描下半部左側尋找成對 XXXX/XXXX
@@ -967,34 +1495,31 @@ class GuildOcrProcessor {
         statY = isHorizontalBottomBar ? h * 0.20 : h * 0.835;
       }
 
-      // Step 2: 分欄精準辨識四圍屬性（水平拉伸還原窄體字型 + 雙組對比度重試 + 嚴格留空防呆）
+      // Step 2: 分欄精準辨識四圍屬性（優先使用 7 狀態遊戲字型 Viterbi DP 字模，未命中如 K 單位再降級等比例 Tesseract）
       progressCallback(62, '⚔️ 精準提取血量、攻擊、防禦、追擊...');
       const statSlots = [
         { key: 'hp', x1: 0.192, x2: 0.322 },
         { key: 'atk', x1: 0.392, x2: 0.512 },
         { key: 'def', x1: 0.578, x2: 0.697 },
-        { key: 'pursuit', x1: 0.768, x2: 0.870 }
+        { key: 'pursuit', x1: 0.758, x2: 0.868 }
       ];
       const stats = { hp: 0, atk: 0, def: 0, pursuit: 0 };
       const statMeta = {};
       const cropY = statY - frameW * 0.027;
       const cropH = frameW * 0.048;
 
-      const passConfigs = [
-        { scaleX: 4.8, scaleY: 3.2, pad: 20, contrastOffset: 0 },
-        { scaleX: 5.5, scaleY: 3.2, pad: 22, contrastOffset: 10 }
-      ];
-
       for (const slot of statSlots) {
-        let bestParsed = { value: 0, certain: false, hasUnit: false, confidence: 0 };
-        for (const cfg of passConfigs) {
+        const sx = frameX + frameW * slot.x1;
+        const sw = frameW * (slot.x2 - slot.x1);
+
+        // 首選：遊戲原生字型 7 狀態文法 Viterbi DP（< 3ms，絕不漏小數點、不把 M 看成 1/0）
+        let bestParsed = this.recognizeStatGameFont(img, sx, cropY, sw, cropH);
+
+        // 備援：僅在遊戲字型未命中（如 K 單位或特殊字體）時才呼叫等比例 Tesseract，嚴格留空不硬猜
+        if (!bestParsed.certain) {
           const cropUrl = this.enhanceWhiteOnPanelCrop(
-            img,
-            frameX + frameW * slot.x1,
-            cropY,
-            frameW * (slot.x2 - slot.x1),
-            cropH,
-            { ...cfg, isLeadership: false }
+            img, sx, cropY, sw, cropH,
+            { scaleX: 3.5, scaleY: 3.5, pad: 20, contrastOffset: 0, isLeadership: false }
           );
           const res = await this.runTesseract(cropUrl, 'eng', {
             tessedit_char_whitelist: '0123456789.MKmk',
@@ -1002,16 +1527,12 @@ class GuildOcrProcessor {
           });
           const txt = res.data ? res.data.text : (res.text || '');
           const conf = res.data && typeof res.data.confidence === 'number' ? res.data.confidence : 0;
-          const parsed = this.parseSingleStatValue(txt, slot.key, conf);
-          if (parsed.certain && parsed.value > 0) {
-            if (!bestParsed.certain || (parsed.hasUnit && !bestParsed.hasUnit) || parsed.confidence > bestParsed.confidence) {
-              bestParsed = parsed;
-            }
-            if (parsed.hasUnit && parsed.confidence >= 65) {
-              break; // 已明確讀到 M/K 且高信心，無需再做第二輪
-            }
+          const tParsed = this.parseSingleStatValue(txt, slot.key, conf);
+          if (tParsed.certain && tParsed.value > 0) {
+            bestParsed = tParsed;
           }
         }
+
         stats[slot.key] = bestParsed.certain ? bestParsed.value : 0;
         statMeta[slot.key] = bestParsed;
       }
@@ -1045,12 +1566,14 @@ class GuildOcrProcessor {
               const isPureDigits = /^\d+$/.test(cleaned);
               const isPureAlpha = /^[a-zA-Z]+$/.test(cleaned);
 
-              // 嚴格門檻：未達信心標準直接放棄，避免硬塞誤讀亂碼
+              // 嚴格門檻：未達信心標準直接放棄，避免硬塞誤讀亂碼（極細手寫體如密度 < 0.075 更嚴格要求 >= 75）
+              const isSparseHandwriting = typeof cand.density === 'number' && cand.density < 0.075;
               if (isPureDigits) {
                 if (cleaned.length < 2 || cleaned.length > 5 || conf < 72) continue;
               } else if (hasCjk) {
                 const cjkCount = (cleaned.match(/[\u4e00-\u9fa5]/g) || []).length;
-                const minConf = cjkCount === 1 && cleaned.length === 1 ? 75 : 46;
+                const baseConf = (cjkCount === 1 && cleaned.length === 1) ? 75 : 46;
+                const minConf = isSparseHandwriting ? Math.max(baseConf, 75) : baseConf;
                 if (conf < minConf) continue;
               } else if (isPureAlpha) {
                 if (cleaned.length < 2 || conf < 58) continue;
@@ -1299,8 +1822,10 @@ class GuildOcrProcessor {
     if (!text) return '';
     let cleaned = text.replace(/[\n\r\t]/g, ' ').trim();
 
-    // 移除繁簡中文字之間 Tesseract 偶爾插入的多餘空格（例如 "超 會 笑" -> "超會笑"）
+    // 移除繁簡中文字之間及中英交界處 Tesseract 偶爾插入的多餘空格（如 "超 會 笑" -> "超會笑", "o 奏花 o" -> "o奏花o"）
     cleaned = cleaned.replace(/([\u4e00-\u9fa5])\s+(?=[\u4e00-\u9fa5])/g, '$1');
+    cleaned = cleaned.replace(/([a-zA-Z0-9])\s+(?=[\u4e00-\u9fa5])/g, '$1');
+    cleaned = cleaned.replace(/([\u4e00-\u9fa5])\s+(?=[a-zA-Z0-9])/g, '$1');
 
     // 先剔除開頭的標註符號（如 +978 -> 978, #小明 -> 小明）
     cleaned = cleaned.replace(/^[+＋\-_#@\s]+/, '').trim();

@@ -10,6 +10,7 @@ import base64
 import io
 import time
 import traceback
+import numpy as np
 from PIL import Image
 
 # 強制設定 UTF-8 輸出，並在遇到無法編碼字元時以 ? 取代，絕不讓 UnicodeEncodeError 造成伺服器崩潰！
@@ -39,77 +40,222 @@ def clean_stat_candidate(val_str, unit_str=''):
         # 蝸牛個人各單項數值通常介於 10M ~ 99.9M 之間
         if 10.0 <= cand <= 99.9:
             num_str = m_icon.group(1)
-    
+
     val = float(num_str)
     u = unit_str.upper()
-    if u in ['M', 'V', 'W', 'N', '1', '11']:
+    if u in ['M', 'V', 'W', 'N']:
+        if 1.0 <= val <= 999.0:
+            return round(val * 1000)
+        return 0
+    if u == 'K':
+        if 10.0 <= val <= 999.9:
+            return round(val)
+        return 0
+    # 無明確 M/K 單位：僅接受帶小數點之數值（如 24.5 -> 24500），拒絕無單位 4 位數（如 1321/1440 誤讀）
+    if '.' in num_str and 1.0 <= val <= 99.9:
         return round(val * 1000)
-    # 若無單位或單位非 M，判斷數值尺度：
-    if val < 1000:
-        return round(val * 1000)
-    return round(val)
+    return 0
 
-def extract_stats_from_text(text):
+def extract_stats_from_text(text, score=1.0):
     """
     從文字字串中精準提取所有屬性數值，支援多數值合併（如 '100M 21.7M 16.6M 23.5M'）
+    低信心度或無明確單位之異常數字一律過濾留空，不硬塞錯誤數據。
     返回列表: [(val, char_start_index)]
     """
+    if score < 0.55:
+        return []
     t = text.replace('O', '0').replace('o', '0')
     # 逗號/空格誤讀為小數點 (例如 29,7M -> 29.7M, 16,6M -> 16.6M, 29 7M -> 29.7M)
     t = re.sub(r'(\d),(\d{1,2})(?=[MmKkVvWwNn\s]|$)', r'\1.\2', t)
     t = re.sub(r'(\d)\s+(\d\s*[MmKkVvWwNn])', r'\1.\2', t)
     t = t.replace(',', '')
     t = re.sub(r'(\.\d)1{1,2}$', r'\1M', t)
-    
+
     matches = []
-    # 模式 1：帶有單位後綴之數值 (M, V, W, N, K)
+    # 模式 1：帶有明確單位後綴之數值 (M, V, W, N, K)
     for m in re.finditer(r'(\d+(?:\.\d+)?)\s*([MmKkVvWwNn])', t):
-        matches.append((clean_stat_candidate(m.group(1), m.group(2)), m.start()))
-        
-    # 模式 2：純數字無單位 (如 100, 235, 82400)
-    if not matches:
-        for m in re.finditer(r'(\d{2,6}(?:\.\d+)?)', t):
-            matches.append((clean_stat_candidate(m.group(1), ''), m.start()))
-            
+        v = clean_stat_candidate(m.group(1), m.group(2))
+        if v > 0:
+            matches.append((v, m.start()))
+
+    # 模式 2：僅在高信心且帶小數點時接受無單位數值（避免 1321 / 1440 等誤讀被塞入）
+    if not matches and score >= 0.78:
+        for m in re.finditer(r'(\d{1,2}\.\d)', t):
+            v = clean_stat_candidate(m.group(1), '')
+            if v > 0:
+                matches.append((v, m.start()))
+
     return matches
+
+def validate_battle_stats(hp, atk, df, pursuit):
+    """
+    四圍數值跨欄位合理性交叉驗證：與其餘數值比例嚴重矛盾者直接歸零留空，絕不硬塞錯誤資訊。
+    """
+    stats = {'hp': hp, 'atk': atk, 'def': df, 'pursuit': pursuit}
+    tri_keys = ['atk', 'def', 'pursuit']
+    valid_tri = [(k, stats[k]) for k in tri_keys if stats[k] > 0]
+
+    if len(valid_tri) >= 2:
+        sorted_tri = sorted(valid_tri, key=lambda x: x[1])
+        if len(sorted_tri) == 3:
+            ref_val = sorted_tri[1][1]
+            for k, v in valid_tri:
+                if v < ref_val * 0.25 or v > ref_val * 4.0:
+                    stats[k] = 0
+        else:
+            (k_lo, v_lo), (k_hi, v_hi) = sorted_tri
+            if v_hi > v_lo * 4.0:
+                if stats['hp'] > 0:
+                    lo_ok = stats['hp'] >= v_lo * 1.5 and stats['hp'] <= v_lo * 18
+                    hi_ok = stats['hp'] >= v_hi * 1.5 and stats['hp'] <= v_hi * 18
+                    if lo_ok and not hi_ok:
+                        stats[k_hi] = 0
+                    elif hi_ok and not lo_ok:
+                        stats[k_lo] = 0
+                    else:
+                        stats[k_lo] = 0
+                        stats[k_hi] = 0
+                else:
+                    stats[k_lo] = 0
+                    stats[k_hi] = 0
+
+    clean_tri = sorted([stats[k] for k in tri_keys if stats[k] > 0])
+    if clean_tri and stats['hp'] > 0:
+        ref_stat = clean_tri[len(clean_tri) // 2]
+        if stats['hp'] < ref_stat * 1.5 or stats['hp'] > ref_stat * 18:
+            stats['hp'] = 0
+
+    if stats['hp'] > 0:
+        for k in tri_keys:
+            if stats[k] >= stats['hp']:
+                stats[k] = 0
+
+    return stats['hp'], stats['atk'], stats['def'], stats['pursuit']
 
 def extract_leadership_from_items(items, h):
     """
     精準抓取領導力 (支援標準 3557/3557、斜線被讀成 7 如 355773557、讀成 1 如 355713557、底欄 5392/5392 等)
+    嚴格驗證左右成對數值，未確定直接回傳 0 留空。
     """
-    # 策略 1：文字中包含兩組重複之 3~5 位數（容許中間有任何分隔符如 /、\、|、7、1、:、_ 或無符號）
+    # 策略 1：文字中包含兩組重複或合法成對之 3~5 位數
     for it in items:
         text = it['text'].strip()
         # 標準斜線分隔: 3402/3402
         m = re.search(r'(\d{3,5})\s*[/\\|!:_]\s*(\d{3,5})', text)
-        if m and (m.group(1) == m.group(2) or 2000 <= int(m.group(1)) <= 7500):
-            return int(m.group(1)), it
-        
+        if m:
+            left_v, right_v = int(m.group(1)), int(m.group(2))
+            if left_v == right_v and 1000 <= left_v <= 9999:
+                return left_v, it
+            if left_v < right_v and 1000 <= left_v <= 9999 and left_v >= right_v * 0.4 and it.get('score', 0) >= 0.70:
+                return left_v, it
+
         # 斜線被識別為 7 或 1 或無分隔符 (如 355773557, 355713557, 35573557)
         digits = re.sub(r'\D', '', text)
         if len(digits) == 8 and digits[:4] == digits[4:]:
             val = int(digits[:4])
-            if 2000 <= val <= 7500:
+            if 1000 <= val <= 9999:
                 return val, it
         if len(digits) == 9 and digits[:4] == digits[5:]:
             val = int(digits[:4])
-            if 2000 <= val <= 7500:
+            if 1000 <= val <= 9999:
                 return val, it
-                
-        m2 = re.search(r'([2-6]\d{3}).?([2-6]\d{3})', text)
+
+        m2 = re.search(r'([1-8]\d{3}).?([1-8]\d{3})', text)
         if m2 and m2.group(1) == m2.group(2):
             return int(m2.group(1)), it
 
-    # 策略 2：下半部 (cy > 0.55 * h) 的單一 4 位數 (2000~6999)
+    # 策略 2：下半部 (cy > 0.60 * h) 的高信心單一 4 位數 (1500~8500)
     for it in items:
-        if it['cy'] > h * 0.55:
-            m3 = re.search(r'\b([2-6]\d{3})\b', it['text'])
+        if it['cy'] > h * 0.60 and it.get('score', 0) >= 0.85:
+            m3 = re.fullmatch(r'([1-8]\d{3})', it['text'].strip())
             if m3:
                 val = int(m3.group(1))
-                if 2000 <= val <= 7500:
+                if 1500 <= val <= 8500:
                     return val, it
-                
+
     return 0, None
+
+def extract_black_overlay_nickname(img, stat_row_y, system_noise_patterns, leadership):
+    """
+    備援：針對直接疊寫於繽紛兵種格上的大號純黑字（如「超會笑」），
+    先以純黑像素分離出乾淨白底黑字再送 RapidOCR 辨識。
+    """
+    try:
+        arr = np.array(img)
+        h, w, _ = arr.shape
+        y1 = max(int(h * 0.28), int((stat_row_y - w * 1.05) if stat_row_y > 0 else h * 0.30))
+        y2 = min(int(h * 0.84), int((stat_row_y - w * 0.05) if stat_row_y > 0 else h * 0.80))
+        x1 = int(w * 0.06)
+        x2 = int(w * 0.94)
+        if y2 - y1 < 40 or x2 - x1 < 40:
+            return ''
+
+        sub = arr[y1:y2, x1:x2]
+        mx = sub.max(axis=2)
+        mask = (mx < 40).astype(np.uint8)
+        ch, cw = mask.shape
+        min_bh = max(18, int(w * 0.032))
+        max_bh = int(w * 0.40)
+        row_cnt = mask.sum(axis=1)
+        active = ((row_cnt >= max(8, int(cw * 0.015))) & ((row_cnt / cw) < 0.60)).astype(np.uint8)
+        dil = np.zeros(ch, dtype=np.uint8)
+        for y in range(ch):
+            if active[max(0, y - 4):min(ch, y + 5)].any():
+                dil[y] = 1
+
+        best = None
+        y = 0
+        while y < ch:
+            if not dil[y]:
+                y += 1
+                continue
+            ye = y
+            while ye < ch and dil[ye]:
+                ye += 1
+            bh = ye - y
+            if min_bh <= bh <= max_bh:
+                col_cnt = mask[y:ye].sum(axis=0)
+                cols = np.where(col_cnt >= 2)[0]
+                if len(cols) > 0:
+                    cx1, cx2 = int(cols[0]), int(cols[-1])
+                    bw = cx2 - cx1 + 1
+                    pixels = int(col_cnt[cols].sum())
+                    density = pixels / max(1, bh * bw)
+                    if bw >= min_bh and 0.04 <= density <= 0.58:
+                        sc = pixels * (bh ** 0.5)
+                        if best is None or sc > best[0]:
+                            best = (sc, cx1, y, cx2, ye)
+            y = ye
+
+        if not best:
+            return ''
+
+        _, cx1, cy1, cx2, cy2 = best
+        pad = 24
+        crop_mx = mx[max(0, cy1 - 4):min(ch, cy2 + 4), max(0, cx1 - 4):min(cw, cx2 + 4)].astype(np.float32)
+        v = np.full_like(crop_mx, 255.0)
+        v[crop_mx <= 38] = 0.0
+        mid = (crop_mx > 38) & (crop_mx < 88)
+        v[mid] = ((crop_mx[mid] - 38.0) / 50.0) * 255.0
+        out_im = Image.new('RGB', (v.shape[1] + pad * 2, v.shape[0] + pad * 2), (255, 255, 255))
+        out_im.paste(Image.fromarray(v.astype(np.uint8)).convert('RGB'), (pad, pad))
+
+        res, _ = ocr_engine(out_im)
+        if not res:
+            return ''
+        # 按左到右組合高信心文字
+        res.sort(key=lambda r: r[0][0][0])
+        parts = [txt.strip() for _, txt, sc in res if sc >= 0.72 and txt.strip()]
+        cand = ''.join(parts)
+        cand = re.sub(r'^[+＋\-_#@\s]+', '', cand)
+        cand = re.sub(r'[^\w\u4e00-\u9fa5]', '', cand)
+        if len(cand) < 2 or any(re.search(pat, cand) for pat in system_noise_patterns):
+            return ''
+        if leadership and str(leadership) in cand:
+            return ''
+        return cand
+    except Exception:
+        return ''
 
 def analyze_image_dynamic(img):
     """
@@ -292,7 +438,9 @@ def analyze_image_dynamic(img):
             r'求[幫帮]助', r'求助', r'求救', r'求支援', r'幫助\+?\d*', r'帮[忙助]', r'借兵', r'聊天',
             r'[~¯_―^><*]{2,}', r'^[<\(\[\{（【][^\w\u4e00-\u9fa5]+[>\)\]\}）】]',
             # 敵軍資訊與戰鬥判定結果
-            r'工兵\d*', r'刀客\d*', r'行政[專专][員员]\d*', r'冰元素[學学]?[者者]?\d*', r'力士\d*', r'[專专][員员]\d*',
+            r'工兵\d*', r'刀客\d*', r'錦武者\d*', r'锦武者\d*', r'劍巫女\d*', r'剑巫女\d*',
+            r'擲彈兵\d*', r'掷弹兵\d*', r'摸單兵\d*', r'海入道\d*', r'^[\u4e00-\u9fa5]{2,4}\d{4,5}$',
+            r'行政[專专][員员]\d*', r'冰元素[學学]?[者者]?\d*', r'力士\d*', r'[專专][員员]\d*',
             r'守衛\d*', r'部隊\d*', r'長老\d*', r'護衛\d*', r'巡邏\d*',
             r'敵[軍部]', r'敌[军部]', r'軍實力', r'军实力', r'重實力', r'實力', r'实力',
             r'失敗', r'失败', r'勝利', r'胜利', r'平手', r'打平', r'次數', r'次数',
@@ -310,6 +458,8 @@ def analyze_image_dynamic(img):
         def collect_name_candidates(y_min_ratio, y_max_ratio, require_cjk_or_alpha=False):
             cands = []
             for it in all_name_items:
+                if it.get('score', 0) < 0.65:
+                    continue
                 if it['cy'] < h * y_min_ratio or it['cy'] > h * y_max_ratio:
                     continue
                 # 排除位於四圍屬性橫列或領導力列上的文字（避免把 14411、107V、328273 當成暱稱）
@@ -372,12 +522,15 @@ def analyze_image_dynamic(img):
             name_candidates.sort(key=lambda x: x['prominence'], reverse=True)
             name = name_candidates[0]['name']
             name_item = name_candidates[0]['item']
+        else:
+            # 備援：針對直接疊在兵種格上的大型純黑字（如「超會笑」）做色彩分離重測
+            name = extract_black_overlay_nickname(img, stat_row_y, system_noise_patterns, leadership)
 
     # 3. 四圍數值萃取（生命、攻擊、防禦、追擊）
     if is_bottom_bar:
         # 底欄截圖模式
         for it in items:
-            stat_matches = extract_stats_from_text(it['text'])
+            stat_matches = extract_stats_from_text(it['text'], it.get('score', 1.0))
             for val, char_pos in stat_matches:
                 if val <= 0 or val == leadership:
                     continue
@@ -393,7 +546,7 @@ def analyze_image_dynamic(img):
             for it in items:
                 # 嚴格限制在四圍屬性橫條的高度區間內 (防止向上讀取到兵種格子的小數字)
                 if abs(it['cy'] - stat_row_y) <= h * 0.035:
-                    stat_matches = extract_stats_from_text(it['text'])
+                    stat_matches = extract_stats_from_text(it['text'], it.get('score', 1.0))
                     for val, char_pos in stat_matches:
                         if val <= 0 or val == leadership:
                             continue
@@ -416,8 +569,8 @@ def analyze_image_dynamic(img):
                 bar_2x = bar_crop.resize((bw * 2, bh * 2), Image.Resampling.LANCZOS)
                 sub_res, _ = ocr_engine(bar_2x)
                 if sub_res:
-                    for box, sub_text, _ in sub_res:
-                        vals = extract_stats_from_text(sub_text)
+                    for box, sub_text, sub_score in sub_res:
+                        vals = extract_stats_from_text(sub_text, sub_score)
                         for val, char_pos in vals:
                             if val <= 0 or val == leadership: continue
                             bcx = (box[0][0] + box[1][0]) / 4.0
@@ -427,15 +580,8 @@ def analyze_image_dynamic(img):
                             elif 0.55 <= x_p < 0.75 and df == 0: df = val
                             elif x_p >= 0.75 and pursuit == 0: pursuit = val
 
-    # 數值合理性校正 (解決 OCR 漏看小數點變成 10 倍，如 29.7M 變成 297M -> 297000)
-    if atk >= 80000 and atk % 1000 == 0:
-        atk = round(atk / 10)
-    if df >= 65000 and df % 1000 == 0:
-        df = round(df / 10)
-    if pursuit >= 65000 and pursuit % 1000 == 0:
-        pursuit = round(pursuit / 10)
-    if hp >= 500000 and hp % 1000 == 0:
-        hp = round(hp / 10)
+    # 跨欄位合理性交叉驗證（異常或不確定的數值直接留空歸 0，絕不硬猜錯誤值）
+    hp, atk, df, pursuit = validate_battle_stats(hp, atk, df, pursuit)
 
     return [{
         'name': name,

@@ -74,7 +74,7 @@ class GuildApp {
     const atk = parseFloat(member.atk) || 0;
     const def = parseFloat(member.def) || 0;
     const pursuit = parseFloat(member.pursuit) || 0;
-    const leadership = parseFloat(member.leadership) || 1;
+    const leadership = parseFloat(member.leadership) || 0;
 
     // 1. 防 = 血量 / 15 + 防禦 (四捨五入取整)
     const calc_def = Math.round((hp / (this.formulaConfig.hpDivisor || 15)) + def);
@@ -540,9 +540,23 @@ class GuildApp {
             this.pendingOcrResults.push(calculated);
             successCount++;
           }
+        } else {
+          // 辨識不出確定數據時保留該截圖列並全欄位留空，讓使用者對照原圖手動填寫
+          const emptyRow = this.calculateMetrics({ name: '', leadership: 0, hp: 0, atk: 0, def: 0, pursuit: 0 });
+          emptyRow.imageUrl = '';
+          emptyRow.sourceImage = base64;
+          emptyRow.fileName = file.name;
+          emptyRow._ocrMode = 'EMPTY';
+          this.pendingOcrResults.push(emptyRow);
         }
       } catch (err) {
         console.error(`檔案 ${file.name} 辨識失敗:`, err);
+        const emptyRow = this.calculateMetrics({ name: '', leadership: 0, hp: 0, atk: 0, def: 0, pursuit: 0 });
+        emptyRow.imageUrl = '';
+        emptyRow.sourceImage = base64;
+        emptyRow.fileName = file.name;
+        emptyRow._ocrMode = 'EMPTY';
+        this.pendingOcrResults.push(emptyRow);
       }
 
       // 批次防併發保護：每張圖片間加入 350ms 平滑微延遲，避免短時間打爆 API 頻率限制
@@ -741,58 +755,78 @@ class GuildApp {
       }
     }
 
-    // 渲染校對總數
+    // 渲染校對總數（並標示有多少筆含未確定而留空的欄位）
+    const suspectCount = this.pendingOcrResults.filter(m => !m.name || !m.leadership || !m.hp || !m.atk || !m.def || !m.pursuit).length;
     const countBadge = document.getElementById('ocr-detected-count');
-    if (countBadge) countBadge.textContent = `抓取到 ${this.pendingOcrResults.length} 筆會員資料`;
+    if (countBadge) {
+      countBadge.textContent = suspectCount > 0
+        ? `抓取到 ${this.pendingOcrResults.length} 筆資料（${suspectCount} 筆有留空待補欄位）`
+        : `抓取到 ${this.pendingOcrResults.length} 筆會員資料`;
+    }
 
     const totalCountEl = document.getElementById('ocr-total-count');
     if (totalCountEl) totalCountEl.textContent = this.pendingOcrResults.length;
 
-    // 渲染校對列表 (異常值或缺漏加入紅框醒目標記)
+    // 渲染校對列表 (未確定/辨識不到之欄位直接留空並以醒目框線提示，絕不填 0 或錯誤值)
     const tbody = document.getElementById('ocr-verify-tbody');
     tbody.innerHTML = this.pendingOcrResults.map((m, idx) => {
-      const isSuspect = (!m.name || !m.leadership || !m.hp || !m.atk || !m.def || !m.pursuit);
-      const nameClass = !m.name ? 'border-amber-500 bg-amber-950/40 text-amber-200 placeholder-amber-400' : 'border-slate-700 bg-slate-900 text-white';
-      const leadClass = !m.leadership ? 'border-amber-500 bg-amber-950/40 text-amber-300' : 'border-slate-700 bg-slate-900 text-cyan-300';
-      const hpClass = !m.hp ? 'border-amber-500 bg-amber-950/40 text-amber-300' : 'border-slate-700 bg-slate-900 text-emerald-300';
-      const atkClass = !m.atk ? 'border-amber-500 bg-amber-950/40 text-amber-300' : 'border-slate-700 bg-slate-900 text-rose-300';
-      const defClass = !m.def ? 'border-amber-500 bg-amber-950/40 text-amber-300' : 'border-slate-700 bg-slate-900 text-amber-300';
-      const pursuitClass = !m.pursuit ? 'border-amber-500 bg-amber-950/40 text-amber-300' : 'border-slate-700 bg-slate-900 text-purple-300';
+      const hasLead = Number(m.leadership) > 0;
+      const hasHp = Number(m.hp) > 0;
+      const hasAtk = Number(m.atk) > 0;
+      const hasDef = Number(m.def) > 0;
+      const hasPursuit = Number(m.pursuit) > 0;
+      const isSuspect = (!m.name || !hasLead || !hasHp || !hasAtk || !hasDef || !hasPursuit);
+
+      const blankCls = 'border-amber-500/80 bg-amber-950/40 text-amber-200 placeholder-amber-400/70';
+      const nameClass = !m.name ? blankCls : 'border-slate-700 bg-slate-900 text-white';
+      const leadClass = !hasLead ? blankCls : 'border-slate-700 bg-slate-900 text-cyan-300';
+      const hpClass = !hasHp ? blankCls : 'border-slate-700 bg-slate-900 text-emerald-300';
+      const atkClass = !hasAtk ? blankCls : 'border-slate-700 bg-slate-900 text-rose-300';
+      const defClass = !hasDef ? blankCls : 'border-slate-700 bg-slate-900 text-amber-300';
+      const pursuitClass = !hasPursuit ? blankCls : 'border-slate-700 bg-slate-900 text-purple-300';
+
+      const defDisp = (hasHp && hasDef) ? m.calc_def : '<span class="text-slate-600">—</span>';
+      const atkDisp = (hasAtk && hasPursuit) ? m.calc_atk : '<span class="text-slate-600">—</span>';
+      const allStatsReady = hasHp && hasAtk && hasDef && hasPursuit;
+      const pickDisp = allStatsReady ? m.calc_pick : '<span class="text-slate-600">—</span>';
+      const totalDisp = allStatsReady ? m.calc_total : '<span class="text-slate-600">—</span>';
+      const avgDisp = (allStatsReady && hasLead) ? m.calc_avg : '<span class="text-slate-600">—</span>';
 
       return `
       <tr id="ocr-row-${idx}" onclick="app.selectPendingMember(${idx})" class="border-b border-slate-700/80 hover:bg-slate-800/60 cursor-pointer transition">
         <td class="p-2 text-center text-slate-400 font-mono">
           ${idx + 1}
-          ${isSuspect ? '<span title="有缺漏數值或名稱" class="inline-block w-1.5 h-1.5 rounded-full bg-amber-400 ml-0.5"></span>' : ''}
+          ${isSuspect ? '<span title="此列有未能確定而留空的欄位，請對照左側截圖補填" class="inline-block w-1.5 h-1.5 rounded-full bg-amber-400 ml-0.5"></span>' : ''}
         </td>
         <td class="p-2">
           <input type="text" class="w-28 border rounded px-2 py-1 font-medium focus:border-cyan-400 focus:outline-none ${nameClass}" 
-            value="${this.escapeHtml(m.name || '')}" placeholder="請輸入暱稱" onclick="event.stopPropagation()" onchange="app.updatePendingMember(${idx}, 'name', this.value)">
+            value="${this.escapeHtml(m.name || '')}" placeholder="待填暱稱" onclick="event.stopPropagation()" onchange="app.updatePendingMember(${idx}, 'name', this.value)">
         </td>
         <td class="p-2">
           <input type="number" class="w-20 border rounded px-2 py-1 text-right focus:border-cyan-400 focus:outline-none ${leadClass}" 
-            value="${m.leadership}" onclick="event.stopPropagation()" onchange="app.updatePendingMember(${idx}, 'leadership', this.value)">
+            value="${hasLead ? m.leadership : ''}" placeholder="待填" onclick="event.stopPropagation()" onchange="app.updatePendingMember(${idx}, 'leadership', this.value)">
         </td>
         <td class="p-2">
           <input type="number" class="w-24 border rounded px-2 py-1 text-right focus:border-cyan-400 focus:outline-none ${hpClass}" 
-            value="${m.hp}" onclick="event.stopPropagation()" onchange="app.updatePendingMember(${idx}, 'hp', this.value)">
+            value="${hasHp ? m.hp : ''}" placeholder="待填" onclick="event.stopPropagation()" onchange="app.updatePendingMember(${idx}, 'hp', this.value)">
         </td>
         <td class="p-2">
           <input type="number" class="w-24 border rounded px-2 py-1 text-right focus:border-cyan-400 focus:outline-none ${atkClass}" 
-            value="${m.atk}" onclick="event.stopPropagation()" onchange="app.updatePendingMember(${idx}, 'atk', this.value)">
+            value="${hasAtk ? m.atk : ''}" placeholder="待填" onclick="event.stopPropagation()" onchange="app.updatePendingMember(${idx}, 'atk', this.value)">
         </td>
         <td class="p-2">
           <input type="number" class="w-24 border rounded px-2 py-1 text-right focus:border-cyan-400 focus:outline-none ${defClass}" 
-            value="${m.def}" onclick="event.stopPropagation()" onchange="app.updatePendingMember(${idx}, 'def', this.value)">
+            value="${hasDef ? m.def : ''}" placeholder="待填" onclick="event.stopPropagation()" onchange="app.updatePendingMember(${idx}, 'def', this.value)">
         </td>
         <td class="p-2">
           <input type="number" class="w-24 border rounded px-2 py-1 text-right focus:border-cyan-400 focus:outline-none ${pursuitClass}" 
-            value="${m.pursuit}" onclick="event.stopPropagation()" onchange="app.updatePendingMember(${idx}, 'pursuit', this.value)">
+            value="${hasPursuit ? m.pursuit : ''}" placeholder="待填" onclick="event.stopPropagation()" onchange="app.updatePendingMember(${idx}, 'pursuit', this.value)">
         </td>
-        <td class="p-2 text-right text-indigo-300 font-mono">${m.calc_def}</td>
-        <td class="p-2 text-right text-orange-300 font-mono">${m.calc_atk}</td>
-        <td class="p-2 text-right text-amber-300 font-mono">${m.calc_total}</td>
-        <td class="p-2 text-right text-cyan-400 font-bold font-mono">${m.calc_avg}</td>
+        <td class="p-2 text-right text-indigo-300 font-mono">${defDisp}</td>
+        <td class="p-2 text-right text-orange-300 font-mono">${atkDisp}</td>
+        <td class="p-2 text-right text-amber-300 font-mono">${pickDisp}</td>
+        <td class="p-2 text-right text-cyan-300 font-mono">${totalDisp}</td>
+        <td class="p-2 text-right text-cyan-400 font-bold font-mono">${avgDisp}</td>
         <td class="p-2 text-center">
           <button onclick="event.stopPropagation(); app.selectPendingMember(${idx});" class="text-cyan-400 hover:text-cyan-200 px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-[10px] font-mono">
             👁️ 原圖

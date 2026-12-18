@@ -318,12 +318,14 @@ class GuildOcrProcessor {
   }
 
   /**
-   * 裁切並進行「自適應柔和反相灰階增強」（保留字體抗鋸齒與小數點，徹底解決灰底變黑塊問題）
+   * 裁切並進行「自適應柔和反相灰階增強」（支援水平拉伸還原窄體遊戲字型、去除邊框雜訊、保留抗鋸齒）
    */
   enhanceWhiteOnPanelCrop(img, sx, sy, sw, sh, options = {}) {
-    const scale = options.scale || 3.5;
-    const pad = options.pad || 18;
+    const scaleX = options.scaleX || options.scale || 3.5;
+    const scaleY = options.scaleY || options.scale || 3.5;
+    const pad = options.pad || 20;
     const isLeadership = Boolean(options.isLeadership);
+    const contrastOffset = options.contrastOffset || 0;
 
     const cx1 = Math.max(0, Math.floor(sx));
     const cy1 = Math.max(0, Math.floor(sy));
@@ -332,8 +334,8 @@ class GuildOcrProcessor {
     const cw = Math.max(1, cx2 - cx1);
     const ch = Math.max(1, cy2 - cy1);
 
-    const outW = Math.round(cw * scale);
-    const outH = Math.round(ch * scale);
+    const outW = Math.max(1, Math.round(cw * scaleX));
+    const outH = Math.max(1, Math.round(ch * scaleY));
 
     const work = document.createElement('canvas');
     work.width = outW;
@@ -361,11 +363,12 @@ class GuildOcrProcessor {
     const bgLum = sampleLums.length ? sampleLums[Math.floor(sampleLums.length * 0.5)] : 145;
 
     // 柔和線性映射到白底黑字（[low, high] -> [255, 0]）
-    const low = isLeadership ? Math.max(155, bgLum + 18) : (bgLum + 14);
-    const high = isLeadership ? Math.max(215, low + 45) : Math.max(bgLum + 52, 202);
+    const low = (isLeadership ? Math.max(155, bgLum + 18) : (bgLum + 14)) + contrastOffset;
+    const high = (isLeadership ? Math.max(215, low + 45) : Math.max(bgLum + 52, 202)) + contrastOffset;
     const span = Math.max(10, high - low);
     const maxSat = isLeadership ? 55 : 52;
 
+    const gray = new Uint8Array(n);
     for (let p = 0; p < n; p++) {
       const i = p * 4;
       const r = d[i], g = d[i + 1], b = d[i + 2];
@@ -379,6 +382,35 @@ class GuildOcrProcessor {
           v = Math.round(((high - lum) / span) * 255);
         }
       }
+      gray[p] = v;
+    }
+
+    // 清除四圍屬性欄頂部/底部邊緣的水平面板框線（如右下角白色折角線，防止干擾追擊數值）
+    if (!isLeadership) {
+      const edgeH = Math.max(3, Math.floor(outH * 0.16));
+      const wipeEdgeRow = (y) => {
+        const rowOff = y * outW;
+        let x = 0;
+        while (x < outW) {
+          if (gray[rowOff + x] >= 180) {
+            x++;
+            continue;
+          }
+          let xe = x;
+          while (xe < outW && gray[rowOff + xe] < 180) xe++;
+          if ((xe - x) > outW * 0.16) {
+            for (let k = x; k < xe; k++) gray[rowOff + k] = 255;
+          }
+          x = xe;
+        }
+      };
+      for (let y = 0; y < edgeH; y++) wipeEdgeRow(y);
+      for (let y = outH - edgeH; y < outH; y++) wipeEdgeRow(y);
+    }
+
+    for (let p = 0; p < n; p++) {
+      const i = p * 4;
+      const v = gray[p];
       d[i] = v;
       d[i + 1] = v;
       d[i + 2] = v;
@@ -399,21 +431,71 @@ class GuildOcrProcessor {
   }
 
   /**
-   * 智慧分離玩家標註暱稱（同時支援純黑大字「超會笑/StarPC」、純白大字「978/我要一步步往上爬/命不語」、高飽和彩色大字「屁嘎/泥馬」）
-   * 自動避開卡通兵種背景雜訊，輸出白底黑字精準裁切圖
+   * 智慧分離玩家標註暱稱（支援純黑大字、純白大字、白字黑框、底色高亮白字、手寫體與彩色大字）
+   * 內建實心色塊排除（自動剔除白色戰力氣泡與螢光底條）與最佳字高歸一化，大幅提升繁體中文辨識率
    */
   extractNicknameCanvas(img, fullData, frameX, frameW, statY) {
     const w = img.width;
     const h = img.height;
 
-    const searchRegion = (rx1, ry1, rx2, ry2) => {
+    // 偵測實心非文字色塊（如白色戰力雲朵氣泡、紅/藍高亮底條）
+    const isSolidBlob = (mask, cw, yStart, yEnd, xStart, xEnd, totalPixels) => {
+      const bh = yEnd - yStart;
+      const bw = xEnd - xStart + 1;
+      const threshRun = Math.max(24, Math.floor(bh * 1.40));
+      let longRunRows = 0;
+
+      for (let y = yStart; y < yEnd; y++) {
+        const rowOff = y * cw;
+        let run = 0;
+        let bestRun = 0;
+        for (let x = xStart; x <= xEnd; x++) {
+          if (mask[rowOff + x]) {
+            run++;
+            if (run > bestRun) bestRun = run;
+          } else {
+            run = 0;
+          }
+        }
+        if (bestRun >= threshRun) longRunRows++;
+      }
+      if ((longRunRows / Math.max(1, bh)) >= 0.16) return true;
+
+      // 檢查實心核心像素比例（9x9 皆為前景代表雲朵/色塊，文字筆劃不會有大面積實心方塊）
+      if (bh >= 24 && bw >= 24 && totalPixels > 0) {
+        let solidHits = 0;
+        const r = 4;
+        for (let y = yStart + r; y < yEnd - r; y += 2) {
+          for (let x = xStart + r; x <= xEnd - r; x += 2) {
+            if (!mask[y * cw + x]) continue;
+            let allOn = true;
+            for (let dy = -r; dy <= r && allOn; dy += 2) {
+              const ro = (y + dy) * cw;
+              for (let dx = -r; dx <= r; dx += 2) {
+                if (!mask[ro + x + dx]) {
+                  allOn = false;
+                  break;
+                }
+              }
+            }
+            if (allOn) solidHits++;
+          }
+        }
+        // stride=2 採樣約佔總像素 1/4，換算回實心比例
+        const solidRatio = (solidHits * 4) / totalPixels;
+        if (solidRatio >= 0.18) return true;
+      }
+      return false;
+    };
+
+    const searchRegion = (rx1, ry1, rx2, ry2, zoneName, zoneBoost = 1.0) => {
       const x1 = Math.max(0, Math.floor(rx1));
       const y1 = Math.max(0, Math.floor(ry1));
       const x2 = Math.min(w, Math.floor(rx2));
       const y2 = Math.min(h, Math.floor(ry2));
       const cw = x2 - x1;
       const ch = y2 - y1;
-      if (cw < 30 || ch < 20) return null;
+      if (cw < 30 || ch < 20) return [];
 
       const size = cw * ch;
       const mBlack = new Uint8Array(size);
@@ -431,16 +513,16 @@ class GuildOcrProcessor {
           const sat = mx - mn;
 
           if (mx < 42) mBlack[dstRow + x] = 1;
-          if (mn > 228 && sat < 24) mWhite[dstRow + x] = 1;
-          if (sat > 135 && mx > 185) mVivid[dstRow + x] = 1;
+          if (mn > 224 && sat < 28) mWhite[dstRow + x] = 1;
+          if (sat > 130 && mx > 180) mVivid[dstRow + x] = 1;
         }
       }
 
-      const minBandH = Math.max(12, Math.floor(frameW * 0.025));
-      const maxBandH = Math.floor(frameW * 0.45);
-      const minRowCnt = Math.max(8, Math.floor(cw * 0.015));
+      const minBandH = Math.max(14, Math.floor(frameW * 0.028));
+      const maxBandH = Math.floor(frameW * 0.42);
+      const minRowCnt = Math.max(6, Math.floor(cw * 0.012));
 
-      const findBestBand = (mask, maxFill) => {
+      const findTopBands = (mask, label, boost, maxFill) => {
         const active = new Uint8Array(ch);
         for (let y = 0; y < ch; y++) {
           let cnt = 0;
@@ -451,7 +533,7 @@ class GuildOcrProcessor {
           }
         }
 
-        // 垂直膨脹 4px 以連接繁體中文上下部件（如「笑」「會」「爬」）
+        // 垂直膨脹 4px 以連接繁體中文上下部件
         const dil = new Uint8Array(ch);
         for (let y = 0; y < ch; y++) {
           const a = Math.max(0, y - 4);
@@ -464,7 +546,7 @@ class GuildOcrProcessor {
           }
         }
 
-        let best = null;
+        const bands = [];
         let y = 0;
         while (y < ch) {
           if (!dil[y]) {
@@ -492,10 +574,21 @@ class GuildOcrProcessor {
               const bw = cx2 - cx1 + 1;
               if (bw >= minBandH) {
                 const density = pixels / (bh * bw);
-                if (density >= 0.04 && density <= 0.68) {
-                  const score = pixels * Math.sqrt(bh);
-                  if (!best || score > best.score) {
-                    best = { score, ry1: y, ry2: yEnd, rx1: cx1, rx2: cx2, bh, bw, density };
+                if (density >= 0.03 && density <= 0.58) {
+                  if (!isSolidBlob(mask, cw, y, yEnd, cx1, cx2, pixels)) {
+                    const score = pixels * Math.sqrt(bh) * boost * zoneBoost;
+                    bands.push({
+                      label,
+                      zone: zoneName,
+                      score,
+                      rx1: x1 + cx1,
+                      ry1: y1 + y,
+                      rx2: x1 + cx2,
+                      ry2: y1 + yEnd,
+                      bh,
+                      bw,
+                      density
+                    });
                   }
                 }
               }
@@ -503,157 +596,285 @@ class GuildOcrProcessor {
           }
           y = yEnd;
         }
-        return best;
+        bands.sort((a, b) => b.score - a.score);
+        return bands.slice(0, 2);
       };
 
-      const masks = [
-        { label: 'black', mask: mBlack, boost: 2.2, maxFill: 0.65 },
-        { label: 'vivid', mask: mVivid, boost: 2.0, maxFill: 0.65 },
-        { label: 'white', mask: mWhite, boost: 1.0, maxFill: 0.55 }
+      const candidates = [
+        ...findTopBands(mWhite, 'white', 1.5, 0.58),
+        ...findTopBands(mBlack, 'black', 1.6, 0.60),
+        ...findTopBands(mVivid, 'vivid', 1.5, 0.60)
       ];
 
-      const candidates = [];
-      for (const m of masks) {
-        const band = findBestBand(m.mask, m.maxFill);
-        if (band) {
-          candidates.push({
-            ...band,
-            label: m.label,
-            mask: m.mask,
-            weightedScore: band.score * m.boost
-          });
-        }
-      }
-      if (!candidates.length) return null;
-      candidates.sort((a, b) => b.weightedScore - a.weightedScore);
-
-      // 回傳前 2 名候選圖（若第一名 OCR 無效可嘗試第二名）
-      return candidates.slice(0, 2).map((cand) => {
-        const margin = 4;
-        const bx1 = Math.max(0, cand.rx1 - margin);
-        const by1 = Math.max(0, cand.ry1 - margin);
-        const bx2 = Math.min(cw - 1, cand.rx2 + margin);
-        const by2 = Math.min(ch - 1, cand.ry2 + margin);
-        const outW = bx2 - bx1 + 1;
-        const outH = by2 - by1 + 1;
-
-        const pad = 20;
-        const scale = outH < 55 ? 2.0 : 1.0;
-        const tmp = document.createElement('canvas');
-        tmp.width = outW;
-        tmp.height = outH;
-        const tctx = tmp.getContext('2d');
-        const outImg = tctx.createImageData(outW, outH);
-        const od = outImg.data;
-
-        for (let yy = 0; yy < outH; yy++) {
-          const srcRow = (by1 + yy) * cw;
-          const fullRow = (y1 + by1 + yy) * w;
-          const dstRow = yy * outW;
-          for (let xx = 0; xx < outW; xx++) {
-            let v = 255;
-            if (cand.label === 'black') {
-              // 保留純黑字抗鋸齒灰階邊緣，大幅提升繁體中文筆劃辨識率
-              const fi = (fullRow + (x1 + bx1 + xx)) * 4;
-              const mx = Math.max(fullData[fi], fullData[fi + 1], fullData[fi + 2]);
-              if (mx <= 35) v = 0;
-              else if (mx < 85) v = Math.round(((mx - 35) / 50) * 255);
-            } else {
-              const on = cand.mask[srcRow + (bx1 + xx)];
-              v = on ? 0 : 255;
+      // 白字黑邊去重（如 o奏花o）：若黑框與白字重疊度 > 50%，提升實心白字順位並壓低空心黑框
+      for (const c of candidates) {
+        if (c.label === 'black') {
+          for (const wc of candidates) {
+            if (wc.label === 'white') {
+              const ix1 = Math.max(c.rx1, wc.rx1);
+              const iy1 = Math.max(c.ry1, wc.ry1);
+              const ix2 = Math.min(c.rx2, wc.rx2);
+              const iy2 = Math.min(c.ry2, wc.ry2);
+              if (ix2 > ix1 && iy2 > iy1) {
+                const inter = (ix2 - ix1) * (iy2 - iy1);
+                const areaMin = Math.min(c.bw * c.bh, wc.bw * wc.bh);
+                if (inter / Math.max(1, areaMin) > 0.5) {
+                  wc.score = Math.max(wc.score, c.score) * 1.4;
+                  c.score *= 0.35;
+                }
+              }
             }
-            const o = (dstRow + xx) * 4;
-            od[o] = v;
-            od[o + 1] = v;
-            od[o + 2] = v;
-            od[o + 3] = 255;
           }
         }
-        tctx.putImageData(outImg, 0, 0);
+      }
 
-        const finalC = document.createElement('canvas');
-        finalC.width = Math.round(outW * scale) + pad * 2;
-        finalC.height = Math.round(outH * scale) + pad * 2;
-        const fctx = finalC.getContext('2d');
-        fctx.fillStyle = '#ffffff';
-        fctx.fillRect(0, 0, finalC.width, finalC.height);
-        fctx.imageSmoothingEnabled = true;
-        fctx.drawImage(tmp, pad, pad, Math.round(outW * scale), Math.round(outH * scale));
-
-        return {
-          dataUrl: finalC.toDataURL('image/png'),
-          label: cand.label,
-          score: cand.weightedScore
-        };
-      });
+      candidates.sort((a, b) => b.score - a.score);
+      return candidates.slice(0, 3);
     };
 
-    // 主搜尋區：棋盤區域與上方緊鄰區（排除頂部系統欄與底部四圍數值列）
-    const mainY1 = statY ? Math.max(h * 0.19, statY - frameW * 1.48) : h * 0.20;
-    const mainY2 = statY ? Math.min(h * 0.90, statY - frameW * 0.045) : h * 0.80;
-    const mainResults = searchRegion(frameX + frameW * 0.08, mainY1, frameX + frameW * 0.92, mainY2);
+    const renderCandidate = (cand) => {
+      const margin = 4;
+      const bx1 = Math.max(0, cand.rx1 - margin);
+      const by1 = Math.max(0, cand.ry1 - margin);
+      const bx2 = Math.min(w - 1, cand.rx2 + margin);
+      const by2 = Math.min(h - 1, cand.ry2 + margin);
+      const outW = bx2 - bx1 + 1;
+      const outH = by2 - by1 + 1;
 
-    // 備用區：棋盤底部貼紙區（如「泥馬」大型黑底黃字貼在最下方）
-    let bottomResults = null;
-    if (statY && statY + frameW * 0.03 < h * 0.94) {
-      bottomResults = searchRegion(frameX + frameW * 0.18, statY + frameW * 0.02, frameX + frameW * 0.95, h * 0.97);
-    }
+      const gray = new Uint8Array(outW * outH);
+      for (let yy = 0; yy < outH; yy++) {
+        const fullRow = (by1 + yy) * w;
+        const dstRow = yy * outW;
+        for (let xx = 0; xx < outW; xx++) {
+          const fi = (fullRow + (bx1 + xx)) * 4;
+          const r = fullData[fi], g = fullData[fi + 1], b = fullData[fi + 2];
+          const mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
+          const mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
+          const sat = mx - mn;
+          let v = 255;
 
-    const all = [];
-    if (mainResults) all.push(...mainResults);
-    if (bottomResults) {
-      // 僅加入高飽和彩色大字（避免把底欄進度條當成名字）
-      for (const b of bottomResults) {
-        if (b.label === 'vivid') all.push(b);
+          if (cand.label === 'black') {
+            if (mx <= 38) v = 0;
+            else if (mx < 88) v = Math.round(((mx - 38) / 50) * 255);
+          } else if (cand.label === 'white') {
+            if (sat < 35) {
+              if (mn >= 225) v = 0;
+              else if (mn > 185) v = Math.round(((225 - mn) / 40) * 255);
+            }
+          } else {
+            if (sat > 125 && mx > 175) v = 0;
+            else if (sat > 95 && mx > 160) v = Math.round(((125 - sat) / 30) * 255);
+          }
+          gray[dstRow + xx] = v;
+        }
+      }
+
+      // 細筆劃手寫體或細字體（如「口水流」「恩恩」）：做 1px 暗部膨脹避免縮放後斷筆
+      let finalGray = gray;
+      if (cand.density < 0.11) {
+        finalGray = new Uint8Array(outW * outH);
+        for (let yy = 0; yy < outH; yy++) {
+          for (let xx = 0; xx < outW; xx++) {
+            let mnV = 255;
+            for (let dy = -1; dy <= 1; dy++) {
+              const ny = yy + dy;
+              if (ny < 0 || ny >= outH) continue;
+              const ro = ny * outW;
+              for (let dx = -1; dx <= 1; dx++) {
+                const nx = xx + dx;
+                if (nx < 0 || nx >= outW) continue;
+                const val = gray[ro + nx];
+                if (val < mnV) mnV = val;
+              }
+            }
+            finalGray[yy * outW + xx] = mnV;
+          }
+        }
+      }
+
+      const tmp = document.createElement('canvas');
+      tmp.width = outW;
+      tmp.height = outH;
+      const tctx = tmp.getContext('2d');
+      const outImg = tctx.createImageData(outW, outH);
+      const od = outImg.data;
+      for (let p = 0; p < outW * outH; p++) {
+        const v = finalGray[p];
+        const o = p * 4;
+        od[o] = v;
+        od[o + 1] = v;
+        od[o + 2] = v;
+        od[o + 3] = 255;
+      }
+      tctx.putImageData(outImg, 0, 0);
+
+      // 歸一化至最佳 Tesseract LSTM 字高（~58px），避免超大字 (>100px) 辨識失敗
+      const targetH = 58;
+      let scale = 1.0;
+      if (outH < 44 || outH > 72) {
+        scale = targetH / outH;
+      }
+      const pad = 22;
+      const rw = Math.max(1, Math.round(outW * scale));
+      const rh = Math.max(1, Math.round(outH * scale));
+
+      const finalC = document.createElement('canvas');
+      finalC.width = rw + pad * 2;
+      finalC.height = rh + pad * 2;
+      const fctx = finalC.getContext('2d');
+      fctx.fillStyle = '#ffffff';
+      fctx.fillRect(0, 0, finalC.width, finalC.height);
+      fctx.imageSmoothingEnabled = true;
+      fctx.imageSmoothingQuality = 'high';
+      fctx.drawImage(tmp, pad, pad, rw, rh);
+
+      return {
+        dataUrl: finalC.toDataURL('image/png'),
+        label: cand.label,
+        zone: cand.zone,
+        score: cand.score,
+        bh: cand.bh,
+        bw: cand.bw
+      };
+    };
+
+    // 主區 (Zone 1)：棋盤內部與頂框（嚴格排除上方戰力氣泡、小電視與左側金屬框鉚釘）
+    const z1Y1 = statY ? Math.max(h * 0.16, statY - frameW * 1.09) : h * 0.25;
+    const z1Y2 = statY ? Math.min(h * 0.90, statY - frameW * 0.042) : h * 0.80;
+    const primaryCands = searchRegion(frameX + frameW * 0.095, z1Y1, frameX + frameW * 0.94, z1Y2, 'primary', 1.2);
+
+    // 備援區 (Zone 2)：棋盤上方、電視下方（如「命不語」），僅在主區無可靠結果時才使用
+    let fallbackCands = [];
+    if (statY) {
+      const z2Y1 = Math.max(h * 0.16, statY - frameW * 1.42);
+      const z2Y2 = Math.max(z2Y1 + 20, z1Y1 + frameW * 0.03);
+      if (z2Y2 - z2Y1 >= 25) {
+        fallbackCands.push(...searchRegion(frameX + frameW * 0.06, z2Y1, frameX + frameW * 0.94, z2Y2, 'upper_fallback', 0.9));
+      }
+      // 底部彩色大字貼紙備援區（如「泥馬」）
+      if (statY + frameW * 0.03 < h * 0.94) {
+        const bot = searchRegion(frameX + frameW * 0.18, statY + frameW * 0.02, frameX + frameW * 0.95, h * 0.97, 'bottom_fallback', 0.8);
+        for (const b of bot) {
+          if (b.label === 'vivid') fallbackCands.push(b);
+        }
       }
     }
-    return all;
+
+    return {
+      primary: primaryCands.map(renderCandidate),
+      fallback: fallbackCands.slice(0, 2).map(renderCandidate)
+    };
   }
 
   /**
-   * 單格屬性文字解析（針對獨立裁切後的單個四圍數值，零錯位、抗小數點漏讀）
+   * 單格屬性文字嚴格解析（僅採信高把握且符合遊戲 M/K 格式之數值，絕不硬塞 1321/1440 等錯誤數字）
    */
-  parseSingleStatValue(text, field = 'hp') {
-    if (!text) return 0;
+  parseSingleStatValue(text, field = 'hp', confidence = 100) {
+    const empty = { value: 0, certain: false, hasUnit: false, confidence: 0 };
+    if (!text) return empty;
+    const conf = typeof confidence === 'number' ? confidence : 0;
+
     let t = text.replace(/[OoDQ]/g, '0').replace(/[Il|]/g, '1').trim();
     t = t.replace(/(\d),(\d{1,2})(?=[MmKk\s]|$)/g, '$1.$2');
     t = t.replace(/(\d)\s+(\d\s*[MmKk])/g, '$1.$2');
-    // 常見誤讀：尾端 M 被切半讀成 11 或 1（例如 22.311 -> 22.3M, 14411 -> 144M）
-    t = t.replace(/(\d+\.\d)1{1,2}\b/g, '$1M');
-    t = t.replace(/^(\d{2,3})11\b/, '$1M');
+    // 僅接受純粹的單一數值（不接受含雜亂多組數字的誤讀）
+    const cleanStr = t.replace(/\s+/g, '');
 
-    const m = t.match(/(\d+(?:\.\d+)?)\s*([MmKk])?/);
-    if (!m) return 0;
+    // 情況 1（最可靠）：明確帶有 M 或 K 單位（例如 194M、132M、24.5M、850K）
+    const mUnit = cleanStr.match(/^(\d{1,3}(?:\.\d{1,2})?)([MmKk])$/);
+    if (mUnit) {
+      const numStr = mUnit[1];
+      const val = parseFloat(numStr);
+      const unit = mUnit[2].toUpperCase();
+      if (isNaN(val) || val <= 0 || conf < 40) return empty;
 
-    let numStr = m[1];
-    let val = parseFloat(numStr);
-    if (isNaN(val) || val <= 0) return 0;
-    const unit = (m[2] || '').toUpperCase();
-
-    let result = 0;
-    if (unit === 'M') {
-      result = Math.round(val * 1000);
-    } else if (unit === 'K') {
-      result = Math.round(val);
-    } else if (numStr.includes('.')) {
-      // 帶小數點（如 28.3, 23.8）皆以 M 為單位
-      result = Math.round(val * 1000);
-    } else if (val >= 10 && val <= 999) {
-      // 單格精確裁切下，無單位 2~3 位整數（如 144, 116, 283）均為 M 單位
-      result = Math.round(val * 1000);
-    } else if (val >= 1000) {
-      result = Math.round(val);
-    } else {
-      return 0;
+      // 防止小數點前面超過 3 位或格式異常（遊戲內 M 數值介於 1.0M ~ 999M，K 數值介於 10K ~ 999.9K）
+      if (unit === 'M') {
+        if (val < 1.0 || val > 999) return empty;
+        // 遊戲格式：>=100M 時不會有小數點，但保留寬容；<100M 通常有一位小數
+        return { value: Math.round(val * 1000), certain: true, hasUnit: true, confidence: conf };
+      } else {
+        if (val < 10 || val > 999.9) return empty;
+        return { value: Math.round(val), certain: true, hasUnit: true, confidence: conf };
+      }
     }
 
-    // 數值合理性校正：防止漏讀小數點變 10 倍（例如 28.3M 讀成 283M -> 283000 => 28300）
-    if (field === 'atk' && result >= 80000 && result % 1000 === 0) result = Math.round(result / 10);
-    if (field === 'def' && result >= 65000 && result % 1000 === 0) result = Math.round(result / 10);
-    if (field === 'pursuit' && result >= 65000 && result % 1000 === 0) result = Math.round(result / 10);
-    if (field === 'hp' && result >= 500000 && result % 1000 === 0) result = Math.round(result / 10);
+    // 情況 2（次可靠）：無單位但為標準一位小數（如 24.5、35.0），且 OCR 信心度極高（>= 68）
+    const mDec = cleanStr.match(/^(\d{1,2}\.\d)$/);
+    if (mDec && conf >= 68) {
+      const val = parseFloat(mDec[1]);
+      if (val >= 1.0 && val <= 99.9) {
+        return { value: Math.round(val * 1000), certain: true, hasUnit: false, confidence: conf };
+      }
+    }
 
-    return result;
+    // 其他所有模糊情形（包含無單位 4 位數如 1321、1440、無單位整數、低信心度）：一律留空不硬猜！
+    return empty;
+  }
+
+  /**
+   * 四圍數值跨欄位合理性交叉驗證：發現與其餘數值比例明顯矛盾之異常值時直接留空，絕不填入錯誤數據
+   */
+  validateBattleStats(stats, meta) {
+    const triKeys = ['atk', 'def', 'pursuit'];
+    const validTri = triKeys
+      .filter(k => stats[k] > 0)
+      .map(k => ({ key: k, val: stats[k], conf: (meta[k] && meta[k].confidence) || 0, hasUnit: Boolean(meta[k] && meta[k].hasUnit) }));
+
+    // 1. 檢查 攻/防/追 三項彼此尺度一致性（正常誤差在 0.25x ~ 4.0x 內）
+    if (validTri.length >= 2) {
+      const sorted = [...validTri].sort((a, b) => a.val - b.val);
+      const refVal = sorted.length === 3 ? sorted[1].val : null;
+
+      if (refVal !== null) {
+        for (const item of validTri) {
+          if (item.val < refVal * 0.25 || item.val > refVal * 4.0) {
+            stats[item.key] = 0;
+          }
+        }
+      } else {
+        // 僅有兩項且差距超過 4 倍：若有血量可當參考則剔除不合理者，否則剔除信心較低者
+        const [lo, hi] = sorted;
+        if (hi.val > lo.val * 4.0) {
+          if (stats.hp > 0) {
+            const loOk = stats.hp >= lo.val * 1.5 && stats.hp <= lo.val * 18;
+            const hiOk = stats.hp >= hi.val * 1.5 && stats.hp <= hi.val * 18;
+            if (loOk && !hiOk) stats[hi.key] = 0;
+            else if (hiOk && !loOk) stats[lo.key] = 0;
+            else {
+              stats[lo.key] = 0;
+              stats[hi.key] = 0;
+            }
+          } else if (lo.conf < hi.conf - 15) {
+            stats[lo.key] = 0;
+          } else if (hi.conf < lo.conf - 15) {
+            stats[hi.key] = 0;
+          } else {
+            stats[lo.key] = 0;
+            stats[hi.key] = 0;
+          }
+        }
+      }
+    }
+
+    // 2. 檢查 血量 與 攻/防/追 中位數的合理比例（遊戲內血量必顯著高於攻防追，介於 1.5x ~ 18x）
+    const cleanTriVals = triKeys.map(k => stats[k]).filter(v => v > 0).sort((a, b) => a - b);
+    if (cleanTriVals.length > 0 && stats.hp > 0) {
+      const refStat = cleanTriVals[Math.floor(cleanTriVals.length / 2)];
+      if (stats.hp < refStat * 1.5 || stats.hp > refStat * 18) {
+        // 例如血量誤讀為 1321 或 1440（遠小於攻擊 24500）-> 直接留空！
+        stats.hp = 0;
+      }
+    }
+
+    // 3. 檢查任何攻/防/追不得大於等於血量
+    if (stats.hp > 0) {
+      for (const k of triKeys) {
+        if (stats[k] >= stats.hp) {
+          stats[k] = 0;
+        }
+      }
+    }
   }
 
   /**
@@ -687,26 +908,27 @@ class GuildOcrProcessor {
         statY = barInfo.barY - 0.161 * frameW;
       }
 
-      // Step 1: 辨識領導力（若尚未定位 barY，同步用文字座標反推 leadY 與 statY）
+      // Step 1: 辨識領導力（嚴格雙側驗證，未確定直接留空）
       progressCallback(48, '🔢 解析領導力數值...');
       if (leadY !== null) {
         const leadImg = this.enhanceWhiteOnPanelCrop(
           img,
           frameX + frameW * 0.075,
-          leadY - frameW * 0.024,
-          frameW * 0.255,
-          frameW * 0.042,
-          { scale: 3.5, pad: 18, isLeadership: true }
+          leadY - frameW * 0.023,
+          frameW * 0.205,
+          frameW * 0.040,
+          { scaleX: 3.6, scaleY: 3.4, pad: 20, isLeadership: true }
         );
         const res = await this.runTesseract(leadImg, 'eng', {
           tessedit_char_whitelist: '0123456789/',
           tessedit_pageseg_mode: '7'
         });
         const leadText = res.data ? res.data.text : (res.text || '');
-        leadership = this.parseLeadershipText(leadText);
+        const leadConf = res.data && typeof res.data.confidence === 'number' ? res.data.confidence : 0;
+        leadership = this.parseLeadershipText(leadText, leadConf, true);
       }
 
-      // 備援：當進度條被貼紙遮蓋（如「泥馬」）或領導力為 0 時，掃描下半部左側尋找領導力並定位 leadY
+      // 備援：當進度條被貼紙遮蓋（如「泥馬」）或領導力為 0 時，掃描下半部左側尋找成對 XXXX/XXXX
       if (!leadership || statY === null) {
         const scanY1 = isHorizontalBottomBar ? h * 0.35 : h * 0.65;
         const scanY2 = h * 0.98;
@@ -723,7 +945,8 @@ class GuildOcrProcessor {
           tessedit_pageseg_mode: '6'
         });
         const scanText = scanRes.data ? scanRes.data.text : (scanRes.text || '');
-        const fallbackLead = this.parseLeadershipText(scanText);
+        const scanConf = scanRes.data && typeof scanRes.data.confidence === 'number' ? scanRes.data.confidence : 0;
+        const fallbackLead = this.parseLeadershipText(scanText, scanConf, false);
         if (fallbackLead > 0) {
           leadership = leadership || fallbackLead;
           if (statY === null && scanRes.data && Array.isArray(scanRes.data.words)) {
@@ -739,81 +962,118 @@ class GuildOcrProcessor {
         }
       }
 
-      // 若仍無法定位 statY，套用比例推估值
+      // 若完全無法定位進度條與領導力列（代表可能非標準兵種截圖），先試表格解析，失敗則留空
       if (statY === null) {
         statY = isHorizontalBottomBar ? h * 0.20 : h * 0.835;
       }
 
-      // Step 2: 分欄精準辨識四圍屬性（血量 / 攻擊 / 防禦 / 追擊），完全避開左側圖標與右側邊框
+      // Step 2: 分欄精準辨識四圍屬性（水平拉伸還原窄體字型 + 雙組對比度重試 + 嚴格留空防呆）
       progressCallback(62, '⚔️ 精準提取血量、攻擊、防禦、追擊...');
       const statSlots = [
-        { key: 'hp', x1: 0.192, x2: 0.320 },
-        { key: 'atk', x1: 0.392, x2: 0.510 },
-        { key: 'def', x1: 0.578, x2: 0.695 },
-        { key: 'pursuit', x1: 0.768, x2: 0.875 }
+        { key: 'hp', x1: 0.192, x2: 0.322 },
+        { key: 'atk', x1: 0.392, x2: 0.512 },
+        { key: 'def', x1: 0.578, x2: 0.697 },
+        { key: 'pursuit', x1: 0.768, x2: 0.870 }
       ];
       const stats = { hp: 0, atk: 0, def: 0, pursuit: 0 };
-      const dy = frameW * 0.028;
+      const statMeta = {};
+      const cropY = statY - frameW * 0.027;
+      const cropH = frameW * 0.048;
+
+      const passConfigs = [
+        { scaleX: 4.8, scaleY: 3.2, pad: 20, contrastOffset: 0 },
+        { scaleX: 5.5, scaleY: 3.2, pad: 22, contrastOffset: 10 }
+      ];
 
       for (const slot of statSlots) {
-        const cropUrl = this.enhanceWhiteOnPanelCrop(
-          img,
-          frameX + frameW * slot.x1,
-          statY - dy,
-          frameW * (slot.x2 - slot.x1),
-          dy * 2,
-          { scale: 3.5, pad: 18, isLeadership: false }
-        );
-        const res = await this.runTesseract(cropUrl, 'eng', {
-          tessedit_char_whitelist: '0123456789.MKmk',
-          tessedit_pageseg_mode: '7'
-        });
-        const txt = res.data ? res.data.text : (res.text || '');
-        stats[slot.key] = this.parseSingleStatValue(txt, slot.key);
+        let bestParsed = { value: 0, certain: false, hasUnit: false, confidence: 0 };
+        for (const cfg of passConfigs) {
+          const cropUrl = this.enhanceWhiteOnPanelCrop(
+            img,
+            frameX + frameW * slot.x1,
+            cropY,
+            frameW * (slot.x2 - slot.x1),
+            cropH,
+            { ...cfg, isLeadership: false }
+          );
+          const res = await this.runTesseract(cropUrl, 'eng', {
+            tessedit_char_whitelist: '0123456789.MKmk',
+            tessedit_pageseg_mode: '7'
+          });
+          const txt = res.data ? res.data.text : (res.text || '');
+          const conf = res.data && typeof res.data.confidence === 'number' ? res.data.confidence : 0;
+          const parsed = this.parseSingleStatValue(txt, slot.key, conf);
+          if (parsed.certain && parsed.value > 0) {
+            if (!bestParsed.certain || (parsed.hasUnit && !bestParsed.hasUnit) || parsed.confidence > bestParsed.confidence) {
+              bestParsed = parsed;
+            }
+            if (parsed.hasUnit && parsed.confidence >= 65) {
+              break; // 已明確讀到 M/K 且高信心，無需再做第二輪
+            }
+          }
+        }
+        stats[slot.key] = bestParsed.certain ? bestParsed.value : 0;
+        statMeta[slot.key] = bestParsed;
       }
 
-      // 若有任一欄位仍為 0，對整條四圍橫列做一次寬幅補掃
-      if (stats.hp === 0 || stats.atk === 0 || stats.def === 0 || stats.pursuit === 0) {
-        const rowUrl = this.enhanceWhiteOnPanelCrop(
-          img,
-          frameX + frameW * 0.14,
-          statY - frameW * 0.036,
-          frameW * 0.78,
-          frameW * 0.072,
-          { scale: 3.0, pad: 18, isLeadership: false }
-        );
-        const rowRes = await this.runTesseract(rowUrl, 'eng', {
-          tessedit_char_whitelist: '0123456789.MKmk ',
-          tessedit_pageseg_mode: '7'
-        });
-        const rowText = rowRes.data ? rowRes.data.text : (rowRes.text || '');
-        const parsedRow = this.parseBattleStatsText(rowText);
-        if (stats.hp === 0 && parsedRow.hp > 0) stats.hp = parsedRow.hp;
-        if (stats.atk === 0 && parsedRow.atk > 0) stats.atk = parsedRow.atk;
-        if (stats.def === 0 && parsedRow.def > 0) stats.def = parsedRow.def;
-        if (stats.pursuit === 0 && parsedRow.pursuit > 0) stats.pursuit = parsedRow.pursuit;
-      }
+      // 執行跨欄位合理性交叉驗證（不合理的異常值直接留空）
+      this.validateBattleStats(stats, statMeta);
 
-      // Step 3: 智慧色域分離並辨識玩家暱稱（僅限非底欄截圖）
+      // Step 3: 智慧色域分離並辨識玩家暱稱（優先主區，未確定則直接留空絕不硬塞亂碼）
       let cleanName = '';
       if (!isHorizontalBottomBar) {
         progressCallback(82, '🏷️ 分離並辨識玩家標註暱稱...');
-        const nameCandidates = this.extractNicknameCanvas(img, fullData, frameX, frameW, statY);
-        for (const cand of nameCandidates) {
-          try {
-            const nRes = await this.runTesseract(cand.dataUrl, 'chi_tra+eng', {
-              tessedit_pageseg_mode: '7'
-            });
-            const rawName = nRes.data ? nRes.data.text : (nRes.text || '');
-            const conf = nRes.data && typeof nRes.data.confidence === 'number' ? nRes.data.confidence : 50;
-            const cleaned = this.cleanPlayerName(rawName);
-            if (cleaned && conf >= 25 && !this.isGarbledName(cleaned)) {
-              cleanName = cleaned;
-              break;
+        const { primary, fallback } = this.extractNicknameCanvas(img, fullData, frameX, frameW, statY);
+
+        const evalNicknameCandidates = async (candList) => {
+          let best = null;
+          for (const cand of candList) {
+            try {
+              const nRes = await this.runTesseract(cand.dataUrl, 'chi_tra+eng', {
+                tessedit_pageseg_mode: '7'
+              });
+              const rawName = nRes.data ? nRes.data.text : (nRes.text || '');
+              const conf = nRes.data && typeof nRes.data.confidence === 'number' ? nRes.data.confidence : 0;
+              const cleaned = this.cleanPlayerName(rawName);
+              if (!cleaned || this.isGarbledName(cleaned)) continue;
+              if (leadership && cleaned === String(leadership)) continue;
+
+              // 拒絕兵種格子數字串（例如 "216 335 335" 或 "50 300 340"）
+              if (/^\d{1,3}(\s+\d{1,3})+$/.test(rawName.trim())) continue;
+
+              const hasCjk = /[\u4e00-\u9fa5]/.test(cleaned);
+              const isPureDigits = /^\d+$/.test(cleaned);
+              const isPureAlpha = /^[a-zA-Z]+$/.test(cleaned);
+
+              // 嚴格門檻：未達信心標準直接放棄，避免硬塞誤讀亂碼
+              if (isPureDigits) {
+                if (cleaned.length < 2 || cleaned.length > 5 || conf < 72) continue;
+              } else if (hasCjk) {
+                const cjkCount = (cleaned.match(/[\u4e00-\u9fa5]/g) || []).length;
+                const minConf = cjkCount === 1 && cleaned.length === 1 ? 75 : 46;
+                if (conf < minConf) continue;
+              } else if (isPureAlpha) {
+                if (cleaned.length < 2 || conf < 58) continue;
+              } else {
+                if (cleaned.length < 2 || conf < 55) continue;
+              }
+
+              // 綜合評分（偏好高信心度與實心白/黑/彩字）
+              const rankScore = conf + (cleaned.length >= 2 ? 10 : 0);
+              if (!best || rankScore > best.rankScore) {
+                best = { name: cleaned, conf, rankScore };
+              }
+              if (conf >= 82) break;
+            } catch (e) {
+              console.warn('[Nickname OCR warning]', e);
             }
-          } catch (e) {
-            console.warn('[Nickname OCR warning]', e);
           }
+          return best ? best.name : '';
+        };
+
+        cleanName = await evalNicknameCandidates(primary);
+        if (!cleanName && fallback.length > 0) {
+          cleanName = await evalNicknameCandidates(fallback);
         }
       }
 
@@ -827,16 +1087,22 @@ class GuildOcrProcessor {
       };
 
       // 若完全沒有提取到任何有效數值，嘗試當作表格截圖解析
-      if (member.hp === 0 && member.atk === 0 && member.def === 0 && member.leadership === 0) {
+      if (member.hp === 0 && member.atk === 0 && member.def === 0 && member.pursuit === 0 && member.leadership === 0) {
         progressCallback(90, '嘗試全畫面表格文字檢測...');
         const tableRes = await this.recognizeTableFrontend(base64Image, progressCallback);
         if (tableRes && tableRes.members && tableRes.members.length > 0) {
           return tableRes;
         }
-        throw new Error('截圖未能提取到有效四圍數值與領導力');
+        // 不拋錯丟失圖片，直接回傳全留空記錄供使用者對照原圖補填
+        progressCallback(100, '未能確定辨識數值，已留空待人工確認');
+        return {
+          success: true,
+          mode: isHorizontalBottomBar ? 'BOTTOM_BAR' : 'BATTLE_SCREEN',
+          members: [member]
+        };
       }
 
-      progressCallback(100, `辨識完成！成功抓取成員 [${member.name || '未命名'}]`);
+      progressCallback(100, `辨識完成！成功抓取成員 [${member.name || '留空待填'}]`);
       return {
         success: true,
         mode: isHorizontalBottomBar ? 'BOTTOM_BAR' : 'BATTLE_SCREEN',
@@ -855,16 +1121,21 @@ class GuildOcrProcessor {
     if (!name) return true;
     const s = name.trim();
     if (!s) return true;
-    // 若包含至少一個中文字，大多為有效中文暱稱（排除雜訊符號過多）
+    // 排除過長（> 16 字通常為整排背景雜訊拼湊）
+    if (s.length > 16) return true;
+    // 若包含至少一個中文字，檢查雜訊比例
     const cjkCount = (s.match(/[\u4e00-\u9fa5]/g) || []).length;
     if (cjkCount >= 1) {
       const symbolCount = (s.match(/[^a-zA-Z0-9\u4e00-\u9fa5\s._-]/g) || []).length;
-      return symbolCount > cjkCount;
+      if (symbolCount > cjkCount) return true;
+      // 排除夾雜過多零碎英文單字/數字的亂碼（如 "a 3 亂 b 7"）
+      if (s.split(/\s+/).length >= 4) return true;
+      return false;
     }
     // 純英數暱稱不應含異常符號如 = | £ ~ ^
     if (/[=|£€¥§°~^\\]/.test(s)) return true;
     // 超過 3 個空白分隔片段通常是背景雜訊誤讀
-    if (s.split(/\s+/).length >= 4) return true;
+    if (s.split(/\s+/).length >= 3) return true;
     return false;
   }
 
@@ -941,32 +1212,52 @@ class GuildOcrProcessor {
   }
 
   /**
-   * 解析領導力文字 (支援 3751/3751, 340273402, 3282/3, 3402 等格式)
+   * 解析領導力文字（嚴格驗證左右成對數字，未確定時直接回傳 0 留空）
    */
-  parseLeadershipText(text) {
+  parseLeadershipText(text, confidence = 100, allowHighConfSingle = true) {
     if (!text) return 0;
+    const conf = typeof confidence === 'number' ? confidence : 0;
     let t = text.replace(/[OoDQ]/g, '0').replace(/[Il|]/g, '1');
-    // 標準斜線分隔: 3402/3402 或遭局部遮蔽的 3282/3
-    const m = t.match(/(\d{3,5})\s*[\/\\|!:_]\s*(\d{1,5})/);
+
+    // 1. 最可靠：標準斜線分隔且左右相等 (例如 4441/4441)
+    const m = t.match(/(\d{3,5})\s*[\/\\|!:_]\s*(\d{3,5})/);
     if (m) {
       const leftVal = parseInt(m[1], 10);
-      if (m[1] === m[2] || (leftVal >= 2000 && leftVal <= 7500)) {
+      const rightVal = parseInt(m[2], 10);
+      if (leftVal === rightVal && leftVal >= 1000 && leftVal <= 9999) {
         return leftVal;
       }
+      // 未滿編狀態：左側須 <= 右側且同量級、信心足夠
+      if (leftVal < rightVal && leftVal >= 1000 && rightVal <= 9999 && leftVal >= rightVal * 0.4 && conf >= 55) {
+        return leftVal;
+      }
+      // 左右完整數字但邏輯矛盾（如 左 > 右）-> 直接拒絕並留空
+      return 0;
     }
-    // 8位或9位連寫 (如 34023402, 340273402)
+
+    // 2. 斜線被誤讀或相連之 8 位 / 9 位重複數字 (例如 44414441, 444174441)
     const digits = t.replace(/\D/g, '');
     if (digits.length === 8 && digits.slice(0, 4) === digits.slice(4)) {
       const val = parseInt(digits.slice(0, 4), 10);
-      if (val >= 2000 && val <= 7500) return val;
+      if (val >= 1000 && val <= 9999) return val;
     }
     if (digits.length === 9 && digits.slice(0, 4) === digits.slice(5)) {
       const val = parseInt(digits.slice(0, 4), 10);
-      if (val >= 2000 && val <= 7500) return val;
+      if (val >= 1000 && val <= 9999) return val;
     }
-    const single = t.match(/\b([2-6]\d{3})\b/);
-    if (single) {
-      return parseInt(single[1], 10);
+
+    // 3. 局部遮蔽之單側數字（僅在主領導力定位框且高信心 >= 78 時採信）
+    if (allowHighConfSingle && conf >= 78) {
+      const partial = t.trim().match(/^(\d{4})\s*[\/\\|!:_]\s*\d{1,2}$/);
+      if (partial) {
+        const val = parseInt(partial[1], 10);
+        if (val >= 1500 && val <= 8500) return val;
+      }
+      const single = t.trim().match(/^([1-8]\d{3})$/);
+      if (single) {
+        const val = parseInt(single[1], 10);
+        if (val >= 1500 && val <= 8500) return val;
+      }
     }
     return 0;
   }
@@ -983,9 +1274,10 @@ class GuildOcrProcessor {
     if (/求[幫帮]助|求助|求救|求支援|幫助\+?\d*|帮[忙助]|借兵|聊天|發言|發布/.test(s)) return true;
     if (/[~¯_―^><*]{2,}/.test(s) || /^[<\(\[\{（【][^\w\u4e00-\u9fa5]+[>\)\]\}）】]/.test(s)) return true;
 
-    // 2. 敵軍資訊與戰鬥判定結果
-    if (/^(工兵|刀客|行政[專专][員员]|冰元素[學学]?[者者]?|力士|[專专][員员]|守衛|部隊|長老|護衛|巡邏)\d*$/i.test(s)) return true;
-    if (/工兵\d*|刀客\d*|行政[專专][員员]|冰元素|敵[軍部]|敌[军部]|軍實力|军实力|重實力/.test(s)) return true;
+    // 2. 敵軍資訊與戰鬥判定結果（含錦武者、劍巫女、擲彈兵、海入道等各類關卡守衛）
+    if (/^(工兵|刀客|錦武者|锦武者|劍巫女|剑巫女|擲彈兵|掷弹兵|摸單兵|海入道|行政[專专][員员]|冰元素[學学]?[者者]?|力士|[專专][員员]|守衛|部隊|長老|護衛|巡邏)\d*$/i.test(s)) return true;
+    if (/工兵\d*|刀客\d*|錦武者|锦武者|劍巫女|剑巫女|擲彈兵|掷弹兵|海入道|行政[專专][員员]|冰元素|敵[軍部]|敌[军部]|軍實力|军实力|重實力/.test(s)) return true;
+    if (/^[\u4e00-\u9fa5]{2,4}\d{4,5}$/.test(s)) return true;
     if (/^(失敗|失败|勝利|胜利|平手|打平|戰鬥結束|战斗结束)$/.test(s)) return true;
 
     // 3. 戰力數值與系統單位
@@ -1094,6 +1386,7 @@ class GuildOcrProcessor {
 1. 領導力：位於底部進度條（如 4251/4251 或 3540/3540，取出左側整數 4251 或 3540）。
 2. 四圍屬性：位於兵種棋盤正下方一排四個數值：生命/血量(藥丸)、攻擊(劍)、防禦(盾)、追擊(風)。
    帶有 M（如 167M, 30.5M, 27.2M, 28.2M）請乘以 1000 轉為 (K) 整數（如 167000, 30500, 27200, 28200）。
+3. 【嚴格留空原則】：任何欄位（暱稱、領導力、血量、攻擊、防禦、追擊）只要被遮擋、模糊或沒有 100% 把握，請直接填 ""（暱稱）或 0（數值）留空，絕對不可猜測或硬塞錯誤數字！
 
 請只輸出純 JSON 陣列，只包含這 1 位玩家：
 [
